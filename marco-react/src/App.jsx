@@ -1,0 +1,1431 @@
+import React, { useState, useEffect, useRef, useCallback, useReducer, useMemo } from 'react';
+import { GoogleOAuthProvider, GoogleLogin } from '@react-oauth/google';
+
+const GOOGLE_CLIENT_ID = "388288217908-4vq5iopigfi4nd0h0lvu4o3c3ksstp6m.apps.googleusercontent.com";
+
+const BASE_URL = import.meta.env.VITE_API_URL || "http://127.0.0.1:8000";
+
+// --- SVG Icons ---
+const Icons = {
+  Send: ({ size = 16 }) => <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><line x1="22" y1="2" x2="11" y2="13"></line><polygon points="22 2 15 22 11 13 2 9 22 2"></polygon></svg>,
+  Pencil: ({ size = 14 }) => <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"></path><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"></path></svg>,
+  Trash: ({ size = 14 }) => <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></svg>,
+  Menu: ({ size = 18 }) => <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><line x1="3" y1="12" x2="21" y2="12"></line><line x1="3" y1="6" x2="21" y2="6"></line><line x1="3" y1="18" x2="21" y2="18"></line></svg>,
+  More: ({ size = 18 }) => <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="1"></circle><circle cx="12" cy="5" r="1"></circle><circle cx="12" cy="19" r="1"></circle></svg>,
+  Expand: ({ size = 16 }) => <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><polyline points="15 3 21 3 21 9"></polyline><polyline points="9 21 3 21 3 15"></polyline><line x1="21" y1="3" x2="14" y2="10"></line><line x1="3" y1="21" x2="10" y2="14"></line></svg>,
+  Collapse: ({ size = 16 }) => <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><polyline points="4 14 10 14 10 20"></polyline><polyline points="20 10 14 10 14 4"></polyline><line x1="14" y1="10" x2="21" y2="3"></line><line x1="3" y1="21" x2="10" y2="14"></line></svg>,
+  Check: ({ size = 16 }) => <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><polyline points="20 6 9 17 4 12"></polyline></svg>,
+  X: ({ size = 16 }) => <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>,
+  Flight: ({ size = 20 }) => <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="M17.8 19.2 16 11l3.5-3.5C21 6 21.5 4 21 3c-1-.5-3 0-4.5 1.5L13 8 4.8 6.2c-.5-.1-.9.2-1.1.6L3 8l6 5.8L7 17l-3-1-1.5 1.5L6 20l2.5 3.5L10 22l-1-3 3.2-2 5.8 6l1.2-.7c.4-.2.7-.6.6-1.1z"/></svg>,
+  Hotel: ({ size = 20 }) => <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="M10 22v-6.57"/><path d="M12 11h.01"/><path d="M12 7h.01"/><path d="M14 15.43V22"/><path d="M15 16a5 5 0 0 0-6 0"/><path d="M16 11h.01"/><path d="M16 7h.01"/><path d="M8 11h.01"/><path d="M8 7h.01"/><rect x="4" y="2" width="16" height="20" rx="2"/></svg>,
+  Sun: ({ size = 20 }) => <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></svg>,
+};
+
+function renderMarkdown(text) {
+  if (!text) return '';
+  return text
+    .replace(/^### (.+)$/gm, '<h3 class="md-h3">$1</h3>')
+    .replace(/^## (.+)$/gm,  '<h2 class="md-h2">$1</h2>')
+    .replace(/^# (.+)$/gm,   '<h1 class="md-h1">$1</h1>')
+    .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
+    .replace(/\*(.+?)\*/g,    '<em>$1</em>')
+    .replace(/^[\-\*] (.+)$/gm,'<li>$1</li>')
+    .replace(/(<li>.*<\/li>\n?)+/g, s => `<ul class="md-ul">${s}</ul>`)
+    .replace(/\n\n/g, '</p><p class="md-p">')
+    .replace(/^(?!<[hul])(.+)$/gm, '<p class="md-p">$1</p>')
+    .replace(/<p class="md-p"><\/p>/g, '');
+}
+
+const MemoizedMessage = React.memo(({ msg }) => {
+  const renderedContent = useMemo(() => renderMarkdown(msg.content), [msg.content]);
+  return (
+    <div className={`bubble ${msg.role === 'user' ? 'bubble-user' : 'bubble-agent'}`}>
+      {msg.role === 'assistant' ? <div dangerouslySetInnerHTML={{ __html: renderedContent }} /> : msg.content}
+    </div>
+  );
+});
+
+function Spinner() {
+  return (
+    <svg className="spin" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
+      <path d="M12 2v4M12 18v4M4.93 4.93l2.83 2.83M16.24 16.24l2.83 2.83M2 12h4M18 12h4M4.93 19.07l2.83-2.83M16.24 7.76l2.83-2.83"/>
+    </svg>
+  );
+}
+
+const NODE_LABELS = {
+  extract_metadata:    { icon: '📋', label: 'Reading message' },
+  validator:           { icon: '🛡️', label: 'Validating' },
+  master_orchestrator: { icon: '🎯', label: 'Routing intent' },
+  cache_check:         { icon: '⚡', label: 'Cache check' },
+  master_planner:      { icon: '🗺️', label: 'Planning trip' },
+  critic:              { icon: '🔍', label: 'Quality review' },
+  hitl_approval:       { icon: '✋', label: 'Awaiting approval' },
+  cache_store:         { icon: '💾', label: 'Saving to cache' },
+  researcher:          { icon: '🔎', label: 'Researching' },
+  preferences_memory:  { icon: '🧠', label: 'Loading prefs' },
+  summarizer:          { icon: '📝', label: 'Summarizing' },
+};
+
+
+function SplashScreen({ onEnter }) {
+  const [visible, setVisible] = useState(false);
+  const [leaving, setLeaving] = useState(false);
+  const [guestHover, setGuestHover] = useState(false);
+
+  useEffect(() => { const t = setTimeout(() => setVisible(true), 60); return () => clearTimeout(t); }, []);
+
+  const handleGoogleSuccess = (credentialResponse) => {
+    // Decode the JWT to get user info (sub, name, email, picture)
+    const payload = JSON.parse(atob(credentialResponse.credential.split('.')[1]));
+    setLeaving(true);
+    setTimeout(() => onEnter({ type: 'google', sub: payload.sub, name: payload.name, email: payload.email, picture: payload.picture }), 700);
+  };
+
+  const handleGuest = () => {
+    setLeaving(true);
+    setTimeout(() => onEnter({ type: 'guest' }), 700);
+  };
+
+  return (
+    <div style={{
+      position: 'fixed', inset: 0, zIndex: 9999,
+      display: 'flex', alignItems: 'center', justifyContent: 'center',
+      background: 'linear-gradient(135deg, #0a0f1e 0%, #111827 40%, #1a2540 70%, #0d1424 100%)',
+      transition: 'opacity 0.7s ease, transform 0.7s ease',
+      opacity: leaving ? 0 : visible ? 1 : 0,
+      transform: leaving ? 'scale(1.04)' : 'scale(1)',
+      overflow: 'hidden',
+    }}>
+      <style>{`
+        @import url('https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700;800&display=swap');
+      `}</style>
+
+      {/* Subtle background glow */}
+      <div style={{ position:'absolute', width:600, height:600, borderRadius:'50%', background:'radial-gradient(circle, rgba(56,189,248,0.07) 0%, transparent 70%)', top:'50%', left:'50%', transform:'translate(-50%,-50%)', pointerEvents:'none' }} />
+
+      <div style={{ position:'relative', zIndex:2, textAlign:'center', display:'flex', flexDirection:'column', alignItems:'center', fontFamily:"'Outfit', sans-serif", width: 360 }}>
+
+        {/* Logo */}
+        <div style={{ fontSize:72, lineHeight:1, filter:'drop-shadow(0 6px 28px rgba(56,189,248,0.35))', marginBottom:8 }}>🌍</div>
+
+        {/* Brand */}
+        <div style={{ fontSize:11, fontWeight:700, letterSpacing:'0.28em', color:'rgba(56,189,248,0.65)', marginBottom:4 }}>LUXURY AI TRAVEL CONCIERGE</div>
+        <h1 style={{ margin:'0 0 4px', fontSize:52, fontWeight:800, letterSpacing:'-0.04em', background:'linear-gradient(135deg, #f0f9ff 0%, #38bdf8 50%, #818cf8 100%)', WebkitBackgroundClip:'text', WebkitTextFillColor:'transparent' }}>marco</h1>
+        <p style={{ margin:'0 0 36px', fontSize:13, color:'rgba(148,163,184,0.7)', fontWeight:400 }}>Your AI-powered travel companion</p>
+
+        {/* Auth buttons */}
+        <div style={{ width:'100%', display:'flex', flexDirection:'column', gap:12 }}>
+
+          {/* Google SSO */}
+          <div style={{ width: '100%', display: 'flex', justifyContent: 'center' }}>
+            <GoogleLogin
+              onSuccess={handleGoogleSuccess}
+              onError={() => console.error('Google login failed')}
+              theme="filled_black"
+              size="large"
+              text="continue_with"
+              shape="rectangular"
+              width="360"
+            />
+          </div>
+
+          {/* Divider */}
+          <div style={{ display:'flex', alignItems:'center', gap:12 }}>
+            <div style={{ flex:1, height:1, background:'rgba(255,255,255,0.08)' }} />
+            <span style={{ fontSize:12, color:'rgba(148,163,184,0.5)', fontFamily:"'Outfit', sans-serif" }}>or</span>
+            <div style={{ flex:1, height:1, background:'rgba(255,255,255,0.08)' }} />
+          </div>
+
+          {/* Guest */}
+          <button
+            onClick={handleGuest}
+            onMouseEnter={() => setGuestHover(true)}
+            onMouseLeave={() => setGuestHover(false)}
+            style={{
+              width: '100%', padding: '13px 24px',
+              background: guestHover ? 'linear-gradient(135deg, #0369a1, #38bdf8)' : 'linear-gradient(135deg, #0284c7, #0ea5e9)',
+              border: 'none', borderRadius: 12, cursor: 'pointer',
+              fontFamily:"'Outfit', sans-serif", fontSize: 15, fontWeight: 700,
+              letterSpacing: '0.04em', color: '#fff',
+              transition: 'all 0.2s ease',
+              transform: guestHover ? 'translateY(-1px)' : 'none',
+              boxShadow: guestHover ? '0 8px 28px rgba(56,189,248,0.45)' : '0 4px 16px rgba(56,189,248,0.25)',
+            }}
+          >
+            Continue as Guest
+          </button>
+        </div>
+
+        <p style={{ marginTop:20, fontSize:11, color:'rgba(100,116,139,0.6)', fontFamily:"'Outfit', sans-serif", lineHeight:1.6 }}>
+          By continuing you agree to our Terms of Service
+        </p>
+      </div>
+    </div>
+  );
+}
+
+const initialNodeState = { active: [], completed: [], isLoading: false };
+function nodeReducer(state, action) {
+  switch (action.type) {
+    case 'START': return { active: [], completed: [], isLoading: true };
+    case 'NODE': return { ...state, active: [action.node], completed: state.completed.includes(action.node) ? state.completed : [...state.completed, action.node] };
+    case 'DONE': return { ...state, active: [], isLoading: false };
+    case 'RESET': return initialNodeState;
+    case 'SET_HITL': return { ...state, active: ['hitl_approval'], isLoading: true };
+    default: return state;
+  }
+}
+
+export default function App() {
+  const [showSplash, setShowSplash]           = useState(true);
+  const [currentUser, setCurrentUser]         = useState(null); // { type, sub, name, email, picture } or { type: 'guest' }
+  const [activeSession, setActiveSession]     = useState(() => localStorage.getItem('activeSession') || crypto.randomUUID());
+  const [sessions, setSessions]               = useState(() => { try { const saved = localStorage.getItem('allSessions'); return saved ? JSON.parse(saved) : []; } catch { return []; } });
+  const [messages, setMessages]               = useState([]);
+  const [hitlPending, setHitlPending]         = useState(false);
+  const [graphPaused, setGraphPaused]         = useState(false);
+  const [prompt, setPrompt]                   = useState('');
+  const [feedback, setFeedback]               = useState('');
+  const [showUpdateInput, setShowUpdateInput] = useState(false);
+  const [cacheHitlResolved, setCacheHitlResolved] = useState(false); 
+  const [cacheHitPrompted, setCacheHitPrompted] = useState(false);
+  const [nodeState, dispatchNode]             = useReducer(nodeReducer, initialNodeState);
+  const [kpi, setKpi]                         = useState({ cacheStatus: 'Cache Miss', cacheTtl: 'Live Feed' });
+  const [criticData, setCriticData]           = useState(null);
+  const [menuOpen, setMenuOpen]               = useState(false);
+  const [sidebarOpen, setSidebarOpen]         = useState(true);
+  const [userMenuOpen, setUserMenuOpen]       = useState(false);
+  const userMenuRef                           = useRef(null);
+  const [theme, setTheme]                     = useState('light');
+  const [animationsOn, setAnimationsOn]       = useState(true);
+  const [logsOpen, setLogsOpen]               = useState(false);
+  const [logLines, setLogLines]               = useState([]);
+  const logsEndRef                            = useRef(null);
+  const logEsRef                              = useRef(null);
+  const [hasStartedChat, setHasStartedChat]   = useState(false);
+  const [agentState, setAgentState]           = useState({});
+  const [activeCard, setActiveCard]           = useState(null);
+  const [panelMode, setPanelMode]             = useState('split');
+  const [formDest, setFormDest]               = useState('');
+  const [formDates, setFormDates]             = useState('');
+  const [formBudget, setFormBudget]           = useState('');
+  const [formCitizenship, setFormCitizenship] = useState('');
+  const [formAirport, setFormAirport]         = useState('');
+  const [formPreferences, setFormPreferences] = useState('');
+  const [editingSession, setEditingSession]   = useState(null);
+  const [editValue, setEditValue]             = useState('');
+  const [sessionNames, setSessionNames]       = useState(() => { try { const saved = localStorage.getItem('sessionNames'); return saved ? JSON.parse(saved) : {}; } catch { return {}; } });
+
+  const abortRef  = useRef(null);
+  const bottomRef = useRef(null);
+  const menuRef   = useRef(null);
+  const dark = theme === 'dark';
+
+  useEffect(() => {
+    if (currentUser?.type === 'google') {
+      try { localStorage.setItem(`activeSession_${currentUser.sub}`, activeSession); } catch {}
+    }
+  }, [activeSession, currentUser]);
+  useEffect(() => { const h = e => { if (menuRef.current && !menuRef.current.contains(e.target)) setMenuOpen(false); }; document.addEventListener('mousedown', h); return () => document.removeEventListener('mousedown', h); }, []);
+  useEffect(() => { const h = e => { if (userMenuRef.current && !userMenuRef.current.contains(e.target)) setUserMenuOpen(false); }; document.addEventListener('mousedown', h); return () => document.removeEventListener('mousedown', h); }, []);
+  useEffect(() => { bottomRef.current?.scrollIntoView({ behavior: 'smooth' }); }, [messages, nodeState.active]);
+
+  // ── Live log SSE connection ──────────────────────────────────────────────
+  useEffect(() => {
+    const es = new EventSource(`${BASE_URL}/logs/stream`);
+    logEsRef.current = es;
+    es.onmessage = (e) => {
+      try {
+        const line = JSON.parse(e.data);
+        setLogLines(prev => {
+          const next = [...prev, line];
+          return next.length > 500 ? next.slice(-500) : next;
+        });
+      } catch {}
+    };
+    return () => es.close();
+  }, []);
+
+  useEffect(() => {
+    if (logsOpen) logsEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+  }, [logLines, logsOpen]);
+
+  useEffect(() => {
+    if (activeSession) {
+      fetchState(activeSession);
+    }
+  }, [activeSession]);
+
+  const fetchState = useCallback(async (sid) => {
+    try {
+      const r = await fetch(`${BASE_URL}/session/${sid}/state`);
+      if (!r.ok) return;
+      const data = await r.json();
+      const vals = data.values || {};
+      
+      vals._next = data.next || [];
+      setAgentState(vals);
+
+      const msgs = (vals.messages || []).map(m => {
+        const content = m.content ?? m.kwargs?.content ?? String(m);
+        const role = (m.type === 'human' || String(m.id || '').includes('Human')) ? 'user' : 'assistant';
+        return { role, content: String(content) };
+      }).filter(m => m.content.trim());
+      
+      setMessages(msgs);
+      
+      const isCacheHit = vals.cache_status && vals.cache_status.toLowerCase() === 'hit';
+      const hasPlanResult = vals.planner_task_results && Object.values(vals.planner_task_results).some(v => v !== null && v !== undefined);
+      
+      if (msgs.length > 0 || hasPlanResult || vals.final_plan || vals.planner_structured_results || isCacheHit) {
+        setHasStartedChat(true);
+      } else {
+        setHasStartedChat(false);
+      }
+      
+      setKpi({ cacheStatus: vals.cache_status || 'Cache Miss', cacheTtl: vals.cache_ttl || 'Live Feed' });
+      const cd = vals.critic_results || vals.critique_result || null;
+      setCriticData(cd?.score != null ? cd : null);
+      
+      const isGraphPaused = vals._next.length > 0;
+      setGraphPaused(isGraphPaused);
+      const hasHitlIndication = vals.awaiting_hitl_decision || 
+                                vals.awaiting_user_clarification || 
+                                (vals.critique_result && !vals.planner_status?.includes('completed'));
+                                
+      let isCacheHandled = false;
+      try {
+        const resolved = JSON.parse(localStorage.getItem('resolvedSessions') || '[]');
+        if (resolved.includes(sid)) isCacheHandled = true;
+      } catch {}
+
+      const cacheHitAwaiting = isCacheHit && !isGraphPaused && !cacheHitlResolved && !isCacheHandled;
+      setHitlPending((isGraphPaused && hasHitlIndication) || cacheHitAwaiting);
+    } catch (err) { console.error("Error fetching state:", err); }
+  }, [cacheHitlResolved]);
+
+  const checkStatus = (key) => {
+    const isCacheHit = agentState?.cache_status && agentState.cache_status.toLowerCase() === 'hit';
+    const exists = agentState?.planner_task_results?.[key] || agentState?.final_plan?.[key] || agentState?.planner_structured_results?.[key] || (key === 'fetch_weather' && agentState?.trip_context);
+    return (exists || isCacheHit) ? 'Completed' : 'Pending';
+  };
+
+  const sessionStorageKey = currentUser?.type === 'google' ? `allSessions_${currentUser.sub}` : null;
+  const sessionNamesKey   = currentUser?.type === 'google' ? `sessionNames_${currentUser.sub}` : null;
+
+  const handleNewPlan = () => {
+    const newId = crypto.randomUUID();
+    setSessions(prev => {
+      const updated = [...new Set([...prev, newId])];
+      if (sessionStorageKey) try { localStorage.setItem(sessionStorageKey, JSON.stringify(updated)); } catch {}
+      return updated;
+    });
+    setActiveSession(newId);
+    setMessages([]); 
+    setFeedback(''); setPrompt(''); setHasStartedChat(false); setShowUpdateInput(false); setCacheHitlResolved(false); setCacheHitPrompted(false); setGraphPaused(false);
+    setPanelMode('split'); setAgentState({}); setActiveCard(null);
+  };
+
+  const handleDelete = async (sid, e) => {
+    e.stopPropagation();
+    try { await fetch(`${BASE_URL}/session/${sid}`, { method: 'DELETE' }); } catch {}
+    setSessions(prev => {
+      const updated = prev.filter(s => s !== sid);
+      if (sessionStorageKey) try { localStorage.setItem(sessionStorageKey, JSON.stringify(updated)); } catch {}
+      return updated;
+    });
+    if (sid === activeSession) handleNewPlan();
+  };
+
+  const handleStartEdit = (sid, e) => { e.stopPropagation(); setEditingSession(sid); setEditValue(sessionNames[sid] || sid.substring(0, 8) + '…'); };
+
+  const handleSaveEdit = async (sid) => {
+    setEditingSession(null);
+    if (!editValue.trim()) return;
+    const finalName = editValue.trim();
+    setSessionNames(prev => { const updated = { ...prev, [sid]: finalName }; if (sessionNamesKey) try { localStorage.setItem(sessionNamesKey, JSON.stringify(updated)); } catch {} return updated; });
+    try { await fetch(`${BASE_URL}/session/${sid}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: finalName }) }); } catch (err) {}
+  };
+
+  const handleReset = async () => {
+    if (!window.confirm('Are you sure you want to clear your local trips?')) return;
+    for (const sid of sessions) {
+      try { await fetch(`${BASE_URL}/session/${sid}`, { method: 'DELETE' }); } catch {}
+    }
+    setSessions([]);
+    if (sessionStorageKey) localStorage.removeItem(sessionStorageKey);
+    if (sessionNamesKey) localStorage.removeItem(sessionNamesKey);
+    setMenuOpen(false); 
+    handleNewPlan();
+  };
+
+  const handleRefresh = () => { fetchState(activeSession); setMenuOpen(false); };
+  
+  const handlePrint = (e) => {
+    e.stopPropagation(); 
+    setMenuOpen(false);
+    setTimeout(() => {
+        window.print();
+    }, 250);
+  };
+
+  const executeChat = async (userContent) => {
+    setPrompt(''); 
+    setMessages(prev => [...prev, { role: 'user', content: userContent }]); 
+    setHasStartedChat(true); 
+    dispatchNode({ type: 'START' });
+    setCriticData(null);
+    setShowUpdateInput(false);
+    setCacheHitlResolved(false);
+    setCacheHitPrompted(false);
+    
+    const controller = new AbortController(); abortRef.current = controller;
+    try {
+      const res = await fetch(`${BASE_URL}/chat/stream/${activeSession}?message=${encodeURIComponent(userContent)}`, { signal: controller.signal });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const reader = res.body.getReader(); const decoder = new TextDecoder(); let buffer = '';
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true }); const lines = buffer.split('\n'); buffer = lines.pop();
+        for (const line of lines) {
+          if (!line.startsWith('data:')) continue;
+          try {
+            const ev = JSON.parse(line.slice(5).trim());
+            if (ev.type === 'node') dispatchNode({ type: 'NODE', node: ev.node });
+            else if (ev.type === 'done') {
+              if (ev.reply) setMessages(prev => [...prev, { role: 'assistant', content: ev.reply }]);
+              if (ev.cache_matched_query && !cacheHitPrompted) {
+                const promptText = ev.query && ev.query !== ev.cache_matched_query
+                  ? `Cache hit detected. Original request: "${ev.query}". Matched query: "${ev.cache_matched_query}". Please approve, update, or cancel this plan.`
+                  : `Cache hit detected for the matched query: "${ev.cache_matched_query}". Please approve, update, or cancel this plan.`;
+                setMessages(prev => [...prev, { role: 'assistant', content: promptText }]);
+                setCacheHitPrompted(true);
+              }
+              dispatchNode({ type: 'DONE' }); 
+              setTimeout(() => fetchState(activeSession), 300);
+            } else if (ev.type === 'error') { 
+              setMessages(prev => [...prev, { role: 'assistant', content: `Error: ${ev.reply}` }]); 
+              dispatchNode({ type: 'DONE' });
+            }
+          } catch {}
+        }
+      }
+    } catch (err) {
+      if (err.name !== 'AbortError') setMessages(prev => [...prev, { role: 'assistant', content: 'Connection lost. Please try again.' }]);
+      dispatchNode({ type: 'DONE' });
+    }
+  }
+
+  const handleSend = e => {
+    if (e) e.preventDefault();
+    if (!prompt.trim() || nodeState.isLoading) return;
+    executeChat(prompt.trim());
+  };
+
+  const handleFormSubmit = e => {
+    if (e) e.preventDefault();
+    if (!formDest.trim() || !formCitizenship.trim() || !formAirport.trim() || !formDates.trim() || !formBudget.trim() || nodeState.isLoading || graphPaused) return;
+    const destWithPrefs = formPreferences ? `${formDest.trim()} (Preferences: ${formPreferences.trim()})` : formDest.trim();
+    const content = `Plan a trip to ${destWithPrefs}.${formDates ? ` Dates: ${formDates}.` : ''}${formBudget ? ` Budget: ${formBudget}.` : ''} Citizenship: ${formCitizenship.trim()}. Departure Airport: ${formAirport.trim()}.`;
+    executeChat(content);
+  }
+
+  const handleHitl = async action => {
+    const isPaused = agentState?._next?.length > 0;
+    const isCacheHit = agentState?.cache_status?.toLowerCase() === 'hit';
+
+    if (!isPaused && isCacheHit) {
+        setCacheHitlResolved(true);
+        setHitlPending(false);
+        setShowUpdateInput(false);
+        
+        try {
+          const resolved = JSON.parse(localStorage.getItem('resolvedSessions') || '[]');
+          if (!resolved.includes(activeSession)) {
+            localStorage.setItem('resolvedSessions', JSON.stringify([...resolved, activeSession]));
+          }
+        } catch {}
+        
+        if (action === 'approve') {
+            setMessages(prev => [...prev, { role: 'assistant', content: 'Plan successfully approved from cache! Have a wonderful trip 🌍' }]);
+        } else if (action === 'reject') {
+            setCacheHitPrompted(false);
+            executeChat(`Please update my plan based on this feedback: ${feedback}`);
+            setFeedback('');
+        } else if (action === 'cancel') {
+            setMessages(prev => [...prev, { role: 'assistant', content: 'Plan review cancelled.' }]);
+        }
+        return;
+    }
+
+    dispatchNode({ type: 'SET_HITL' });
+    setShowUpdateInput(false);
+    // hitl_approval_node expects decision values "approved"|"edit"|"cancelled",
+    // not the UI's "approve"/"reject"/"cancel" action names.
+    const decisionMap = { approve: 'approved', reject: 'edit', cancel: 'cancelled' };
+    try {
+      const res = await fetch(`${BASE_URL}/session/${activeSession}/resume`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: decisionMap[action] || action, feedback }) });
+      const data = await res.json();
+      if (data.reply) setMessages(prev => [...prev, { role: 'assistant', content: data.reply }]);
+      setHitlPending(data.hitl || false); setFeedback('');
+    } catch { 
+      setMessages(prev => [...prev, { role: 'assistant', content: 'Resume action failed.' }]); 
+    } 
+    finally { 
+      dispatchNode({ type: 'DONE' }); 
+      fetchState(activeSession); 
+    }
+  };
+
+  const otherSessions = [...new Set([...sessions, activeSession])].filter(s => s !== activeSession);
+  const scoreColor = s => s >= 8 ? '#10b981' : s >= 6 ? '#f59e0b' : '#ef4444';
+
+  const t = dark ? {
+    bg:        'transparent',
+    surface:   'rgba(20, 24, 33, 0.82)',
+    surfaceHi: 'rgba(28, 34, 46, 0.90)',
+    border:    'rgba(255,255,255,0.07)',
+    borderHi:  'rgba(255,255,255,0.14)',
+    text:      '#f3f4f6',
+    muted:     '#9ca3af',
+    accent:    '#38bdf8',
+    accentGlow:'rgba(56, 189, 248, 0.25)',
+    green:     '#34d399',
+    amber:     '#fbbf24',
+    red:       '#f87171',
+    sidebarBg: 'rgba(14, 18, 26, 0.88)'
+  } : {
+    bg:        'transparent',
+    surface:   'rgba(252, 250, 247, 0.85)',
+    surfaceHi: 'rgba(244, 239, 233, 0.95)',
+    border:    'rgba(180, 170, 155, 0.22)',
+    borderHi:  'rgba(140, 130, 115, 0.35)',
+    text:      '#2d2722',
+    muted:     '#7c7267',
+    accent:    '#0284c7',
+    accentGlow:'rgba(2, 132, 199, 0.2)',
+    green:     '#15803d',
+    amber:     '#b45309',
+    red:       '#b91c1c',
+    sidebarBg: 'rgba(247, 243, 237, 0.88)'
+  };
+
+  const SidebarBtn = ({ onClick, icon: Icon, title }) => (
+    <button title={title} onClick={onClick} style={{ background: 'none', border: 'none', cursor: 'pointer', color: t.muted, padding: '4px', borderRadius: 6, display: 'flex', alignItems: 'center', justifyContent: 'center', transition: 'all 0.15s' }} onMouseEnter={e => { e.currentTarget.style.color = t.text; e.currentTarget.style.background = dark ? 'rgba(255,255,255,0.1)' : 'rgba(0,0,0,0.05)'; }} onMouseLeave={e => { e.currentTarget.style.color = t.muted; e.currentTarget.style.background = 'none'; }}>
+      <Icon size={14} />
+    </button>
+  );
+
+  return (
+    <GoogleOAuthProvider clientId={GOOGLE_CLIENT_ID}>
+    <>
+      {showSplash && <SplashScreen onEnter={(user) => {
+        setCurrentUser(user);
+        if (user.type === 'google') {
+          // Restore or create a session namespaced to this Google user
+          const storageKey = `activeSession_${user.sub}`;
+          const savedSession = localStorage.getItem(storageKey);
+          const session = savedSession || `${user.sub}_${crypto.randomUUID()}`;
+          if (!savedSession) localStorage.setItem(storageKey, session);
+          setActiveSession(session);
+          // Restore their session list
+          const savedSessions = localStorage.getItem(`allSessions_${user.sub}`);
+          if (savedSessions) setSessions(JSON.parse(savedSessions));
+        } else {
+          // Guest: fresh random session, no persistence
+          setActiveSession(crypto.randomUUID());
+          setSessions([]);
+        }
+        setShowSplash(false);
+      }} />}
+
+      <div style={{ display:'flex', height:'100vh', fontFamily:"'Outfit', sans-serif", color:t.text, overflow:'hidden', position:'relative' }}>
+        <style>{`
+          @import url('https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700&display=swap');
+          *, *::before, *::after { box-sizing:border-box; margin:0; padding:0; }
+          * { transition-property: background-color, background, color, border-color, box-shadow, fill; transition-duration: 0.4s; transition-timing-function: ease-in-out; }
+          .plane-trail, .plane-trail *, .world-dots, .spin, .no-transition { transition: none !important; }
+
+          .bg-canvas { position:fixed; inset:0; z-index:0; background: ${dark ? 'linear-gradient(135deg, #090d16 0%, #121824 40%, #1a2333 70%, #0e131f 100%)' : 'linear-gradient(135deg, #f5efe6 0%, #eae1d4 30%, #fdfbf7 70%, #f2eae1 100%)'}; }
+          .bg-canvas::before { content:''; position:absolute; inset:0; background-image: radial-gradient(ellipse 80% 60% at 20% 20%, ${t.accentGlow} 0%, transparent 60%), radial-gradient(ellipse 60% 80% at 80% 80%, ${dark?'rgba(147,197,253,0.05)':'rgba(99,102,241,0.03)'} 0%, transparent 60%); }
+
+          .plane-trail { position:fixed; z-index:1; pointer-events:none; }
+          .plane-1 { top:8%;  animation: flyAcross1 22s linear infinite; }
+          .plane-2 { top:28%; animation: flyAcross1 35s linear infinite 8s; }
+          .plane-3 { top:55%; animation: flyAcross2 28s linear infinite 4s; }
+          .plane-4 { top:72%; animation: flyAcross1 40s linear infinite 14s; }
+          .plane-5 { top:42%; animation: flyAcross2 18s linear infinite 2s; }
+          @keyframes flyAcross1 { 0% { transform: translateX(-150px) translateY(0px) scaleX(1); opacity:0; } 5% { opacity:1; } 95% { opacity:1; } 100% { transform: translateX(110vw) translateY(-30px) scaleX(1); opacity:0; } }
+          @keyframes flyAcross2 { 0% { transform: translateX(110vw) translateY(0px) scaleX(-1); opacity:0; } 5% { opacity:1; } 95% { opacity:1; } 100% { transform: translateX(-150px) translateY(20px) scaleX(-1); opacity:0; } }
+
+          .world-dots { position:fixed; inset:0; z-index:1; pointer-events:none; background-image: radial-gradient(circle, ${dark?'rgba(255,255,255,0.05)':'rgba(0,0,0,0.04)'} 1px, transparent 1px); background-size: 32px 32px; mask-image: radial-gradient(ellipse 90% 80% at 50% 50%, black 30%, transparent 80%); -webkit-mask-image: radial-gradient(ellipse 90% 80% at 50% 50%, black 30%, transparent 80%); animation: driftGrid 75s linear infinite; }
+          @keyframes driftGrid { from { background-position:0 0; } to { background-position:32px 32px; } }
+          ${!animationsOn ? '.plane-trail { display: none !important; } .world-dots { animation: none !important; }' : ''}
+
+          ::-webkit-scrollbar { width:4px; } ::-webkit-scrollbar-track { background:transparent; } ::-webkit-scrollbar-thumb { background:${t.border}; border-radius:2px; }
+
+          .spin { animation: spin 0.9s linear infinite; } @keyframes spin { to { transform:rotate(360deg); } }
+          @keyframes fadeUp { from{opacity:0;transform:translateY(12px)} to{opacity:1;transform:translateY(0)} }
+          .fade-up { animation: fadeUp 0.4s cubic-bezier(0.16, 1, 0.3, 1) forwards; }
+
+          .npill { display:inline-flex; align-items:center; gap:6px; padding:4px 12px; border-radius:20px; font-size:11.5px; font-weight:600; border:1px solid; }
+          .npill-active  { background:${t.accentGlow}; border-color:${t.accent}; color:${t.accent}; }
+          .npill-done    { background:${dark?'rgba(16,185,129,0.1)':'rgba(21,128,61,0.08)'}; border-color:${t.green}; color:${t.green}; }
+          .npill-waiting { background:transparent; border-color:${t.border}; color:${t.muted}; }
+
+          .bubble { padding:18px 22px; border-radius:16px; font-size:14.5px; line-height:1.75; word-break:break-word; border:1px solid; position: relative; z-index: 2; backdrop-filter: blur(10px); }
+          .bubble-user  { background: ${dark ? 'rgba(30, 41, 59, 0.7)' : 'rgba(235, 227, 214, 0.85)'}; border-color: ${dark ? 'rgba(255,255,255,0.08)' : 'rgba(2,132,199,0.1)'}; }
+          .bubble-agent { background: ${t.surface}; border-color: ${t.border}; }
+
+          .md-h1 { font-size:20px; font-weight:700; margin:18px 0 10px; letter-spacing: -0.01em; } .md-h2 { font-size:17px; font-weight:600; margin:16px 0 8px; color:${t.accent}; } .md-h3 { font-size:15px; font-weight:600; margin:12px 0 6px; } .md-p { margin:6px 0; } .md-ul { padding-left:20px; margin:6px 0; } .md-ul li { margin:4px 0; }
+
+          .glass { background:${t.surface}; border:1px solid ${t.border}; border-radius:14px; position: relative; z-index: 2; backdrop-filter: blur(10px); }
+
+          .sess-row { display:flex; align-items:center; justify-content:space-between; padding:9px 12px; border-radius:9px; cursor:pointer; font-size:12.5px; border:1px solid transparent; }
+          .sess-row:hover { background:${dark?'rgba(255,255,255,0.04)':'rgba(2,132,199,0.04)'}; border-color:${t.border}; }
+          .sess-row.active { background:${dark?'rgba(56,189,248,0.12)':'rgba(2,132,199,0.06)'}; border-color:${dark?'rgba(56,189,248,0.3)':'rgba(2,132,199,0.2)'}; font-weight: 500; }
+
+          .btn { display:inline-flex; align-items:center; justify-content:center; gap:8px; border:none; border-radius:10px; cursor:pointer; font-family:inherit; font-weight:600; font-size:13px; position: relative; z-index: 2; transition: all 0.15s ease; }
+          .btn:disabled { opacity:0.4; cursor:not-allowed; }
+          .btn-primary { background:${t.accent}; color: ${dark ? '#111622' : '#ffffff'}; }
+          .btn-primary:hover:not(:disabled) { filter:brightness(1.1); box-shadow:0 0 16px ${t.accentGlow}; }
+          .btn-ghost { background:transparent; color:${t.muted}; }
+          .btn-ghost:hover:not(:disabled) { background:${dark ? 'rgba(255, 255, 255, 0.05)' : 'rgba(0, 0, 0, 0.05)'}; color:${t.text}; }
+          .btn-outline { background:transparent; color:${t.text}; border:1px solid ${t.border}; }
+          .btn-outline:hover:not(:disabled) { background:${dark ? 'rgba(255, 255, 255, 0.03)' : 'rgba(0, 0, 0, 0.02)'}; border-color:${t.borderHi}; }
+          
+          /* Modals Buttons */
+          .btn-green { background:${t.green}; color:#fff; }
+          .btn-green:hover:not(:disabled) { background:#059669; }
+          .btn-amber { background:${dark?'rgba(251,191,36,0.12)':'rgba(180,83,9,0.08)'}; color:${t.amber}; border:1px solid ${dark?'rgba(251,191,36,0.25)':'rgba(180,83,9,0.2)'}; }
+          .btn-amber:hover:not(:disabled) { background:${dark?'rgba(251,191,36,0.2)':'rgba(180,83,9,0.15)'}; }
+          .btn-red { background:${dark?'rgba(248,113,113,0.08)':'rgba(185,28,28,0.06)'}; color:${t.red}; border:1px solid ${dark?'rgba(248,113,113,0.2)':'rgba(185,28,28,0.18)'}; }
+          .btn-red:hover:not(:disabled) { background:${dark?'rgba(248,113,113,0.15)':'rgba(185,28,28,0.12)'}; }
+
+          .input-wrap { display:flex; align-items:center; gap:12px; padding:12px 16px; background:${t.surfaceHi}; border:1px solid ${t.border}; border-radius:14px; transition:border-color 0.2s, box-shadow 0.2s; }
+          .input-wrap:focus-within { border-color:${t.accent}; box-shadow:0 4px 20px ${t.accentGlow}; }
+          .input-field { flex:1; background:none; border:none; outline:none; color:${t.text}; font-family:inherit; font-size:14.5px; }
+          .input-field::placeholder { color:${t.muted}; }
+
+          .form-input { width: 100%; padding: 12px 14px; background: ${dark ? 'rgba(0,0,0,0.2)' : 'rgba(255,255,255,0.5)'}; border: 1px solid ${t.border}; border-radius: 10px; color: ${t.text}; font-family: inherit; font-size: 14px; outline: none; transition: border-color 0.2s; }
+          .form-input:focus { border-color: ${t.accent}; }
+
+          .dynamic-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 16px; }
+          .dynamic-card { padding: 18px 20px; border-radius: 18px; border: 1px solid ${t.border}; background: ${dark ? 'rgba(18, 24, 35, 0.92)' : 'rgba(255, 255, 255, 0.95)'}; display: flex; flex-direction: column; gap: 12px; transition: transform 0.25s ease, border-color 0.25s ease, box-shadow 0.25s ease; cursor: pointer; box-shadow: 0 16px 36px rgba(0,0,0,0.08); }
+          .dynamic-card:hover { transform: translateY(-4px); border-color: ${t.accent}; box-shadow: 0 24px 52px ${dark ? 'rgba(0,0,0,0.22)' : 'rgba(0,0,0,0.16)'}; }
+
+          .menu-item { display:flex; align-items:center; justify-content:space-between; padding:10px 14px; font-size:13px; cursor:pointer; }
+          .menu-item:hover { background:${dark?'rgba(255,255,255,0.04)':'rgba(2,132,199,0.04)'}; }
+          .menu-danger { color:${t.red}; }
+
+           @media print {
+                .no-print, .sidebar, .left-panel header, .right-panel header, .btn, .input-wrap, .bg-canvas, .world-dots, .plane-trail { 
+                    display: none !important; 
+                }
+
+                /* פותחים את ה-Container של התוכן */
+                body, html, #root { height: auto !important; overflow: visible !important; }
+                
+                /* מוודאים שהתוכן המרכזי תופס את כל הדף */
+                .left-panel, .right-panel { 
+                    display: block !important; 
+                    width: 100% !important; 
+                    overflow: visible !important; 
+                    position: static !important; 
+                }
+
+                /* עיצוב הבועות והכרטיסיות להדפסה */
+                .bubble, .dynamic-card { 
+                    border: 1px solid #ccc !important; 
+                    background: #fff !important; 
+                    color: #000 !important; 
+                    margin-bottom: 15px !important; 
+                    page-break-inside: avoid !important;
+                    display: block !important;
+                    width: 100% !important;
+                }
+
+                /* תיקון טקסט בתוך הבועות */
+                .bubble *, .dynamic-card * { 
+                    color: #000 !important; 
+                }
+          }
+
+          /* --- התצוגה ה"סקסית" החדשה של רשימות מתוך קאש --- */
+          .cache-modal-md { display: flex; flex-direction: column; gap: 16px; font-family: inherit; }
+          .cache-modal-md ul, .cache-modal-md ol { list-style: none; padding: 0; margin: 12px 0; display: flex; flex-direction: column; gap: 10px; }
+          .sexy-list { display: flex; flex-direction: column; gap: 10px; margin-top: 8px; width: 100%; }
+          .sexy-list-item { 
+            background: ${dark ? 'rgba(255,255,255,0.03)' : 'rgba(0,0,0,0.02)'}; 
+            padding: 14px 18px; 
+            border-radius: 12px; 
+            border-left: 4px solid ${t.accent}; 
+            display: flex; 
+            flex-direction: column; 
+            gap: 4px; 
+            transition: all 0.25s ease; 
+            box-shadow: 0 4px 12px rgba(0,0,0,0.02);
+          }
+          .sexy-list-item:hover { 
+            transform: translateX(5px); 
+            background: ${dark ? 'rgba(255,255,255,0.05)' : 'rgba(0,0,0,0.04)'}; 
+            border-color: ${t.green};
+          }
+          .sexy-list-item-title { font-size: 14.5px; font-weight: 500; color: ${t.text}; line-height: 1.5; }
+        `}</style>
+
+        {/* ── Background layers ── */}
+        <div className="bg-canvas" />
+        <div className="world-dots" />
+
+        {animationsOn && [
+          { cls:'plane-1', size:90,  color: t.accent, opacity: dark?0.35:0.25 },
+          { cls:'plane-2', size:55,  color: t.accent, opacity: dark?0.22:0.14 },
+          { cls:'plane-3', size:110, color: t.accent, opacity: dark?0.30:0.20 },
+          { cls:'plane-4', size:40,  color: t.accent, opacity: dark?0.25:0.12 },
+          { cls:'plane-5', size:75,  color: t.accent, opacity: dark?0.28:0.18 },
+        ].map(({ cls, size, color, opacity }) => (
+          <div key={cls} className={`plane-trail ${cls}`} style={{ opacity }}>
+            <svg width={size} height={size*0.45} viewBox="0 0 80 36" fill={color}>
+              <path d="M76 18L4 2l6 14-6 2 6 14 72-14z"/>
+              <path d="M10 16l-4 8 20-4" opacity="0.5"/>
+            </svg>
+          </div>
+        ))}
+
+        {/* ── Sidebar ── */}
+        <div className="no-print" style={{
+          width: sidebarOpen ? 260 : 0, minWidth: sidebarOpen ? 260 : 0,
+          overflow:'hidden', transition:'width 0.3s cubic-bezier(0.16, 1, 0.3, 1), min-width 0.3s cubic-bezier(0.16, 1, 0.3, 1)',
+          borderRight:`1px solid ${t.border}`, background: t.sidebarBg, backdropFilter: 'blur(15px)', display:'flex', flexDirection:'column', position:'relative', zIndex:10,
+        }}>
+            <div style={{ padding:'20px 16px', width:260, display:'flex', flexDirection:'column', height:'100%' }}>
+            <div style={{ display:'flex', alignItems:'center', justifyContent:'space-between', marginBottom:24 }}>
+              <div style={{ display:'flex', alignItems:'center', gap:8 }}>
+                <span style={{ fontSize:16, fontWeight:800, color:t.text, letterSpacing:'-0.02em', textTransform: 'LOWERCASE' }}>marco</span>
+              </div>
+              <button className="btn btn-ghost" style={{ padding:'6px' }} onClick={() => setSidebarOpen(false)}><Icons.Menu size={16}/></button>
+            </div>
+
+            <button className="btn btn-outline" style={{ padding: '12px 14px', marginBottom: 24, width: '100%', fontSize: '13px' }} onClick={handleNewPlan}>
+              + Start New Session
+            </button>
+
+            <div style={{ marginBottom:20 }}>
+              <div style={{ fontSize:10, fontWeight:700, color:t.muted, letterSpacing:'0.09em', textTransform:'uppercase', marginBottom:8 }}>Active Journey</div>
+              <div className="sess-row active" style={{ cursor:'default' }}>
+                <div style={{ display:'flex', alignItems:'center', gap:7, overflow:'hidden', textOverflow:'ellipsis', whiteSpace:'nowrap', flex: 1 }}>
+                  <span style={{ width:6, height:6, borderRadius:'50%', background:t.accent, flexShrink:0 }} />
+                  {editingSession === activeSession ? (
+                    <input autoFocus value={editValue} onChange={e => setEditValue(e.target.value)} onBlur={() => handleSaveEdit(activeSession)} onKeyDown={e => { if (e.key === 'Enter') handleSaveEdit(activeSession); if (e.key === 'Escape') setEditingSession(null); }} onClick={e => e.stopPropagation()} style={{ background: 'transparent', border: `1px solid ${t.accent}`, color: t.text, outline: 'none', borderRadius: 4, padding: '2px 6px', fontSize: 'inherit', width: '100%', fontFamily: 'inherit' }} />
+                  ) : (
+                    <span style={{ overflow:'hidden', textOverflow:'ellipsis' }}>{sessionNames[activeSession] || activeSession.substring(0,8) + '…'}</span>
+                  )}
+                </div>
+                {!editingSession && (
+                  <div style={{ display:'flex', alignItems:'center', gap:2, flexShrink:0 }}>
+                    <SidebarBtn onClick={e => handleStartEdit(activeSession, e)} icon={Icons.Pencil} title="Rename" />
+                    <SidebarBtn onClick={e => handleDelete(activeSession, e)} icon={Icons.Trash} title="Delete" />
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {otherSessions.length > 0 && (
+              <div style={{ flex:1, overflow:'hidden', display:'flex', flexDirection:'column' }}>
+                <div style={{ fontSize:10, fontWeight:700, color:t.muted, letterSpacing:'0.09em', textTransform:'uppercase', marginBottom:8 }}>Saved Trips</div>
+                <div style={{ overflowY:'auto', flex:1, display:'flex', flexDirection:'column', gap:4 }}>
+                  {otherSessions.map(s => (
+                    <div key={s} className="sess-row" onClick={() => setActiveSession(s)}>
+                      <div style={{ display:'flex', alignItems:'center', gap:7, overflow:'hidden', textOverflow:'ellipsis', whiteSpace:'nowrap', flex: 1 }}>
+                        {editingSession === s ? (
+                          <input autoFocus value={editValue} onChange={e => setEditValue(e.target.value)} onBlur={() => handleSaveEdit(s)} onKeyDown={e => { if (e.key === 'Enter') handleSaveEdit(s); if (e.key === 'Escape') setEditingSession(null); }} onClick={e => e.stopPropagation()} style={{ background: 'transparent', border: `1px solid ${t.accent}`, color: t.text, outline: 'none', borderRadius: 4, padding: '2px 6px', fontSize: 'inherit', width: '100%', fontFamily: 'inherit' }} />
+                        ) : (
+                          <span style={{ color:t.muted, overflow:'hidden', textOverflow:'ellipsis' }}>{sessionNames[s] || s.substring(0,8) + '…'}</span>
+                        )}
+                      </div>
+                      {editingSession !== s && (
+                        <div style={{ display:'flex', alignItems:'center', gap:2, flexShrink:0 }}>
+                          <SidebarBtn onClick={e => handleStartEdit(s, e)} icon={Icons.Pencil} title="Rename" />
+                          <SidebarBtn onClick={e => handleDelete(s, e)} icon={Icons.Trash} title="Delete" />
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* ── Split Screen Container ── */}
+        <div style={{ flex:1, display:'flex', overflow:'hidden', position:'relative', zIndex:5 }}>
+          
+          {/* ── LEFT PANEL: Conversational UI ── */}
+          <div className="left-panel" style={{ 
+            width: panelMode === 'left' ? '100%' : panelMode === 'split' ? '45%' : '0', 
+            minWidth: panelMode === 'right' ? '0' : '400px',
+            opacity: panelMode === 'right' ? 0 : 1,
+            display: 'flex', flexDirection: 'column', 
+            borderRight: panelMode !== 'right' ? `1px solid ${t.border}` : 'none', 
+            background: dark ? 'rgba(10, 15, 24, 0.4)' : 'rgba(250, 248, 245, 0.4)',
+            transition: 'all 0.4s cubic-bezier(0.16, 1, 0.3, 1)',
+            overflow: 'hidden'
+          }}>
+            
+            {/* Header Left */}
+            <div style={{ padding: '16px 24px', borderBottom: `1px solid ${t.border}`, display: 'flex', alignItems: 'center', justifyContent: 'space-between', backdropFilter: 'blur(20px)', height: '65px', minHeight: '65px', position: 'relative', zIndex: 10 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+                {!sidebarOpen && <button className="btn btn-ghost" style={{ padding:'6px' }} onClick={() => setSidebarOpen(true)}><Icons.Menu size={16}/></button>}
+                <h2 style={{ fontSize: 18, fontWeight: 700, margin: 0, color: t.text, whiteSpace: 'nowrap' }}>Where to today?</h2>
+              </div>
+              <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                <button className="btn btn-ghost" onClick={() => setPanelMode(panelMode === 'left' ? 'split' : 'left')} style={{ padding: '6px' }} title={panelMode === 'left' ? "Restore Split" : "Maximize Chat"}>
+                  {panelMode === 'left' ? <Icons.Collapse size={16}/> : <Icons.Expand size={16}/>}
+                </button>
+                
+                <div ref={menuRef} style={{ position:'relative' }}>
+                  <button className="btn btn-ghost" style={{ padding:'6px' }} onClick={() => setMenuOpen(v => !v)}><Icons.More size={18}/></button>
+                  {menuOpen && (
+                    <div style={{ position:'absolute', right:0, top:'calc(100% + 8px)', width:210, background:t.surfaceHi, border:`1px solid ${t.border}`, borderRadius:12, boxShadow:`0 12px 40px ${dark?'rgba(0,0,0,0.5)':'rgba(0,0,0,0.1)'}`, overflow:'hidden', zIndex:100 }}>
+                      <div className="menu-item" onClick={handleRefresh}><span>Refresh Session</span></div>
+                      <div style={{ height:1, background:t.border }} />
+                      <div className="menu-item" onClick={(e) => handlePrint(e)}><span>Print Itinerary</span></div>
+                      <div style={{ height:1, background:t.border }} />
+                      <div className="menu-item menu-danger" onClick={handleReset}><span>Erase All Data</span></div>
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            {/* Chat History */}
+            <div style={{ flex: 1, overflowY: 'auto', padding: '24px', display: 'flex', flexDirection: 'column', gap: 20 }}>
+              {messages.map((msg, idx) => (
+                <div key={idx} className="fade-up" style={{ display:'flex', flexDirection:'column', gap:6 }}>
+                  <span style={{ fontSize:10, fontWeight:700, color:t.muted, textTransform:'lowercase', letterSpacing:'0.08em' }}>
+                    {msg.role === 'user' ? 'GUEST' : 'marco'}
+                  </span>
+                  <MemoizedMessage msg={msg} />
+                </div>
+              ))}
+
+              {/* Status Pills */}
+              {nodeState.isLoading && (
+                <div className="fade-up" style={{ padding: '18px', background: t.surface, borderRadius: '16px', border: `1px solid ${t.border}` }}>
+                   <div style={{ display:'flex', alignItems:'center', gap:8, fontSize:13, fontWeight:600, color:t.accent, marginBottom: 14 }}>
+                    <Spinner /> Orchestrating Itinerary...
+                  </div>
+                  <div style={{ display:'flex', flexWrap:'wrap', gap:8 }}>
+                    {Object.keys(NODE_LABELS).filter(node => nodeState.active.includes(node) || nodeState.completed.includes(node)).map(node => {
+                      const isActive = nodeState.active.includes(node);
+                      const isDone   = nodeState.completed.includes(node) && !isActive;
+                      const { icon, label } = NODE_LABELS[node];
+                      return (
+                        <span key={node} className={`npill ${isActive?'npill-active':isDone?'npill-done':'npill-waiting'}`}>
+                          {isActive ? <Spinner /> : icon} {label}
+                        </span>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+              <div ref={bottomRef} />
+            </div>
+
+            {/* Chat Input */}
+            <div style={{ padding: '16px 24px', borderTop: `1px solid ${t.border}`, background: t.surfaceHi }}>
+              <form onSubmit={handleSend}>
+                <div className="input-wrap" style={{ borderRadius: '24px', padding: '8px 12px 8px 18px' }}>
+                  <input className="input-field" type="text" value={prompt} onChange={e => setPrompt(e.target.value)} disabled={nodeState.isLoading} placeholder="Describe your dream destination..." />
+                  <button type="submit" className="btn btn-primary" disabled={nodeState.isLoading || !prompt.trim()} style={{ padding:'10px', borderRadius: '50%' }}>
+                    {nodeState.isLoading ? <Spinner /> : <Icons.Send size={18} />}
+                  </button>
+                </div>
+              </form>
+            </div>
+          </div>
+
+
+          {/* ── RIGHT PANEL: Dynamic Content Cards & HITL ── */}
+          <div className="right-panel" style={{ 
+            flex: panelMode === 'left' ? 'none' : 1, 
+            width: panelMode === 'left' ? '0' : 'auto',
+            opacity: panelMode === 'left' ? 0 : 1,
+            position: 'relative', display: 'flex', flexDirection: 'column', 
+            background: dark ? 'rgba(18, 24, 38, 0.4)' : 'rgba(240, 236, 228, 0.4)',
+            transition: 'all 0.4s cubic-bezier(0.16, 1, 0.3, 1)',
+            overflow: 'hidden'
+          }}>
+            
+            {/* Header Right */}
+            <div style={{ padding: '16px 24px', borderBottom: `1px solid ${t.border}`, display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 16, backdropFilter: 'blur(20px)', height: '65px', minHeight: '65px', position: 'relative', zIndex: 10 }}>
+              
+              <div style={{ display: 'flex', gap: 16, fontSize: 12, fontWeight: 600, color: t.muted, marginRight: 'auto' }}>
+                <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}><span style={{ width: 8, height: 8, borderRadius: '50%', background: kpi.cacheStatus==='Hit' || kpi.cacheStatus==='hit' ? t.green : t.amber }}></span> {kpi.cacheStatus}</span>
+                <span>⏱️ {kpi.cacheTtl}</span>
+              </div>
+
+              {/* Theme & Animation Toggles */}
+              <div style={{ display:'flex', gap:2, background:dark?'rgba(255,255,255,0.05)':'rgba(0,0,0,0.04)', borderRadius:8, padding:3 }}>
+                <button className="btn" onClick={() => setAnimationsOn(!animationsOn)} title="Toggle Animations" style={{ padding:'4px 8px', fontSize:12, borderRadius:6, background: animationsOn ? t.accent : 'transparent', color: animationsOn ? '#ffffff' : t.muted }}>✈️</button>
+                <button className="btn" onClick={() => setLogsOpen(o => !o)} title="Toggle Backend Logs" style={{ padding:'4px 8px', fontSize:12, borderRadius:6, background: logsOpen ? '#0f172a' : 'transparent', color: logsOpen ? '#38bdf8' : t.muted, position:'relative' }}>
+                  🖥
+                  {logLines.length > 0 && <span style={{ position:'absolute', top:1, right:1, width:6, height:6, borderRadius:'50%', background:'#38bdf8', display:'block' }} />}
+                </button>
+                <div style={{ width: 1, background: t.border, margin: '2px 4px' }} />
+                <button className="btn" onClick={() => setTheme('light')} style={{ padding:'4px 10px', fontSize:11, fontWeight:600, borderRadius:6, background: !dark ? t.accent : 'transparent', color: !dark ? '#ffffff' : t.muted }}>L</button>
+                <button className="btn" onClick={() => setTheme('dark')} style={{ padding:'4px 10px', fontSize:11, fontWeight:600, borderRadius:6, background: dark ? t.accent : 'transparent', color: dark ? '#111622' : t.muted }}>D</button>
+              </div>
+
+              {/* User badge */}
+              {currentUser?.type === 'google' ? (
+                <div ref={userMenuRef} style={{ position:'relative' }}>
+                  <div onClick={() => setUserMenuOpen(o => !o)} style={{ width:32, height:32, borderRadius:'50%', overflow:'hidden', border:`2px solid ${t.accent}`, flexShrink:0, cursor:'pointer' }}>
+                    {currentUser.picture
+                      ? <img src={currentUser.picture} alt="" style={{ width:'100%', height:'100%', objectFit:'cover', display:'block' }} />
+                      : <div style={{ width:'100%', height:'100%', background:t.accent, display:'flex', alignItems:'center', justifyContent:'center', fontSize:13, fontWeight:700, color:'#fff' }}>{currentUser.email?.[0]?.toUpperCase() || 'U'}</div>
+                    }
+                  </div>
+                  {userMenuOpen && (
+                    <div style={{ position:'absolute', top:40, right:0, minWidth:180, background: dark?'#1e2533':'#ffffff', border:`1px solid ${t.border}`, borderRadius:10, boxShadow:'0 8px 24px rgba(0,0,0,0.15)', zIndex:1000, overflow:'hidden' }}>
+                      <div style={{ padding:'12px 16px', borderBottom:`1px solid ${t.border}` }}>
+                        <div style={{ fontSize:12, color:t.muted, overflow:'hidden', textOverflow:'ellipsis', whiteSpace:'nowrap' }}>{currentUser.email}</div>
+                      </div>
+                      <button onClick={() => {
+                        setUserMenuOpen(false);
+                        setCurrentUser(null);
+                        setShowSplash(true);
+                        setMessages([]);
+                        setSessions([]);
+                      }} style={{ width:'100%', padding:'10px 16px', background:'transparent', border:'none', cursor:'pointer', textAlign:'left', fontSize:13, fontWeight:500, color:'#ef4444', fontFamily:"'Outfit', sans-serif" }}>
+                        Sign out
+                      </button>
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <button onClick={() => {
+                  setShowSplash(true);
+                  setCurrentUser(null);
+                  setMessages([]);
+                  setSessions([]);
+                }} title="Back to home" style={{ width:32, height:32, borderRadius:'50%', background: dark?'rgba(255,255,255,0.06)':'rgba(0,0,0,0.06)', border:`1px solid ${t.border}`, cursor:'pointer', display:'flex', alignItems:'center', justifyContent:'center', fontSize:14, color:t.muted }}>
+                  ←
+                </button>
+              )}
+            </div>
+
+            {/* Scrollable Content Right */}
+            <div style={{ flex: 1, overflowY: 'auto', padding: '32px' }}>
+              
+              {/* State 1: Empty Chat -> Show "Get Started" Form */}
+              {!hasStartedChat && (
+                <div className="fade-up" style={{ maxWidth: 800, margin: '0 auto' }}>
+                  <div className="glass" style={{ padding: 24, borderRadius: 20, marginBottom: 16 }}>
+                    <h3 style={{ fontSize: 22, fontWeight: 700, marginBottom: 4, color: t.text }}>Plan a New Journey</h3>
+                    <p style={{ color: t.muted, fontSize: 14, marginBottom: 20 }}>Enter your basic parameters to instantly generate a full itinerary.</p>
+                    
+                    <form onSubmit={handleFormSubmit}>
+                      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px 16px', marginBottom: 20 }}>
+                        <div>
+                          <label style={{ display: 'block', fontSize: 12, fontWeight: 600, color: t.muted, marginBottom: 6 }}>DESTINATION</label>
+                          <input className="form-input" placeholder="e.g. Paris, France" value={formDest} onChange={e => setFormDest(e.target.value)} required />
+                        </div>
+                        <div>
+                          <label style={{ display: 'block', fontSize: 12, fontWeight: 600, color: t.muted, marginBottom: 6 }}>DEPARTURE AIRPORT</label>
+                          <input className="form-input" placeholder="e.g. TLV" value={formAirport} onChange={e => setFormAirport(e.target.value)} required />
+                        </div>
+                        <div>
+                          <label style={{ display: 'block', fontSize: 12, fontWeight: 600, color: t.muted, marginBottom: 6 }}>CITIZENSHIP</label>
+                          <input className="form-input" placeholder="e.g. Israeli" value={formCitizenship} onChange={e => setFormCitizenship(e.target.value)} required />
+                        </div>
+                        <div>
+                          <label style={{ display: 'block', fontSize: 12, fontWeight: 600, color: t.muted, marginBottom: 6 }}>DATES / DURATION</label>
+                          <input className="form-input" placeholder="e.g. Oct 12-18 or '5 Days'" value={formDates} onChange={e => setFormDates(e.target.value)} required />
+                        </div>
+                        
+                        <div>
+                          <label style={{ display: 'block', fontSize: 12, fontWeight: 600, color: t.muted, marginBottom: 6 }}>BUDGET</label>
+                          <input className="form-input" placeholder="e.g. $3000" value={formBudget} onChange={e => setFormBudget(e.target.value)} required />
+                        </div>
+                        <div>
+                          <label style={{ display: 'block', fontSize: 12, fontWeight: 600, color: t.muted, marginBottom: 6 }}>PREFERENCES</label>
+                          <input className="form-input" placeholder="e.g. Museums, Vegan, Hiking" value={formPreferences} onChange={e => setFormPreferences(e.target.value)} />
+                        </div>
+
+                      </div>
+                      <button type="submit" className="btn btn-primary" style={{ padding: '12px 24px', width: '100%' }}>Generate Itinerary</button>
+                    </form>
+                  </div>
+                </div>
+              )}
+
+              {/* State 2: Active Chat -> Show Dynamic UI Grid */}
+              {hasStartedChat && (
+                <div className="fade-up" style={{ maxWidth: 1000, margin: '0 auto' }}>
+                  
+                  {/* --- HITL APPROVAL SECTION --- */}
+                  {hitlPending && (
+                    <div className="glass fade-up" style={{ padding: '24px', borderRadius: '16px', border: `2px solid ${t.accent}`, marginBottom: '24px', background: dark ? 'rgba(2, 132, 199, 0.08)' : 'rgba(2, 132, 199, 0.04)' }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 16 }}>
+                        <div style={{ background: t.accent, color: '#fff', padding: '6px', borderRadius: '50%' }}><Icons.Check size={18} /></div>
+                        <h3 style={{ fontSize: 18, fontWeight: 700, color: t.text, margin: 0 }}>Review Required</h3>
+                      </div>
+                      <p style={{ color: t.muted, fontSize: 14, marginBottom: 20 }}>
+                        The itinerary is ready. Please review the details below. You can approve the plan, request modifications, or cancel.
+                      </p>
+
+                      {agentState?.cache_status?.toLowerCase() === 'hit' && agentState?.cache_matched_query && (
+                        <div style={{ marginBottom: 18, padding: '14px 16px', borderRadius: 16, background: dark ? 'rgba(16, 185, 129, 0.1)' : 'rgba(16, 185, 129, 0.12)', border: `1px solid ${t.green}`, color: t.text }}>
+                          <strong>Cache hit:</strong> Matched query: <span style={{ opacity: 0.9 }}>{agentState.cache_matched_query}</span>
+                        </div>
+                      )}
+
+                      {!showUpdateInput ? (
+                        <div style={{ display: 'flex', gap: '12px' }}>
+                          {!agentState?.over_budget && (
+                            <button className="btn btn-green" onClick={() => handleHitl('approve')} style={{ flex: 1, padding: '12px' }} disabled={nodeState.isLoading}>
+                              Approve
+                            </button>
+                          )}
+                          <button className="btn btn-amber" onClick={() => setShowUpdateInput(true)} style={{ flex: 1, padding: '12px' }} disabled={nodeState.isLoading}>
+                            Update
+                          </button>
+                          <button className="btn btn-red" onClick={() => handleHitl('cancel')} style={{ flex: 1, padding: '12px' }} disabled={nodeState.isLoading}>
+                            Cancel
+                          </button>
+                        </div>
+                      ) : (
+                        <div className="fade-up">
+                          <textarea
+                            className="form-input"
+                            placeholder="What would you like to change? (e.g., 'Switch to a 5-star hotel')"
+                            value={feedback}
+                            onChange={e => setFeedback(e.target.value)}
+                            style={{ minHeight: '80px', resize: 'vertical', marginBottom: '16px', background: t.surfaceHi }}
+                            autoFocus
+                          />
+                          <div style={{ display: 'flex', gap: '12px' }}>
+                            <button className="btn btn-primary" onClick={() => handleHitl('reject')} style={{ flex: 1, padding: '12px' }} disabled={nodeState.isLoading || !feedback.trim()}>
+                              Submit Update
+                            </button>
+                            <button className="btn btn-ghost" onClick={() => setShowUpdateInput(false)} style={{ padding: '12px' }} disabled={nodeState.isLoading}>
+                              Back
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                  {/* --- END OF HITL SECTION --- */}
+
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 20 }}>
+                    <h3 style={{ fontSize: 20, fontWeight: 700, color: t.text }}>Itinerary Components</h3>
+                    {criticData && (
+                      <span style={{ padding: '4px 12px', borderRadius: 20, fontSize: 12, fontWeight: 700, background: `${scoreColor(criticData.score)}15`, color: scoreColor(criticData.score), border: `1px solid ${scoreColor(criticData.score)}40` }}>
+                        Critic Score: {criticData.score}/10
+                      </span>
+                    )}
+                  </div>
+
+                  {/* Cards */}
+                  <div className="dynamic-grid">
+                    {/* Flight Card */}
+                    <div className="dynamic-card" onClick={() => setActiveCard('fetch_flights')}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 4, color: t.accent }}>
+                        <div style={{ background: t.accentGlow, padding: 6, borderRadius: 8 }}><Icons.Flight size={16} /></div>
+                        <span style={{ fontWeight: 600, fontSize: 14, color: t.text }}>Flights</span>
+                      </div>
+                      <div style={{ fontSize: 12, color: t.muted, lineHeight: 1.4, flex: 1 }}>
+                        Click to view flight pathways and routing structures.
+                      </div>
+                      <div style={{ marginTop: 8, paddingTop: 8, borderTop: `1px solid ${t.border}`, fontSize: 11, fontWeight: 600 }}>
+                        Status: {checkStatus('fetch_flights')}
+                      </div>
+                    </div>
+
+                    {/* Hotel Card */}
+                    <div className="dynamic-card" onClick={() => setActiveCard('fetch_hotels')}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 4, color: t.amber }}>
+                        <div style={{ background: `${t.amber}22`, padding: 6, borderRadius: 8 }}><Icons.Hotel size={16} /></div>
+                        <span style={{ fontWeight: 600, fontSize: 14, color: t.text }}>Accommodations</span>
+                      </div>
+                      <div style={{ fontSize: 12, color: t.muted, lineHeight: 1.4, flex: 1 }}>
+                        Click to view primary destination nodes and hotel data.
+                      </div>
+                      <div style={{ marginTop: 8, paddingTop: 8, borderTop: `1px solid ${t.border}`, display: 'flex', justifyContent: 'space-between', fontSize: 11, fontWeight: 600 }}>
+                        <span>Status:</span>
+                        <span>{checkStatus('fetch_hotels')}</span>
+                      </div>
+                    </div>
+
+                    {/* Environment Card */}
+                    <div className="dynamic-card" onClick={() => setActiveCard('fetch_weather')}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 4, color: t.green }}>
+                        <div style={{ background: `${t.green}22`, padding: 6, borderRadius: 8 }}><Icons.Sun size={16} /></div>
+                        <span style={{ fontWeight: 600, fontSize: 14, color: t.text }}>Environment</span>
+                      </div>
+                      <div style={{ fontSize: 12, color: t.muted, lineHeight: 1.4, flex: 1 }}>
+                        Click to view weather matrix and local events.
+                      </div>
+                      <div style={{ marginTop: 8, paddingTop: 8, borderTop: `1px solid ${t.border}`, fontSize: 11, fontWeight: 600 }}>
+                        Status: {checkStatus('fetch_weather')}
+                      </div>
+                    </div>
+
+                  </div>
+                </div>
+              )}
+
+            </div>
+            
+            {/* ── CARD DETAILS MODAL ── */}
+            {activeCard && (
+              <div className="fade-up" style={{
+                position: 'absolute', top: 0, left: 0, right: 0, bottom: 0,
+                background: dark ? 'rgba(10, 15, 24, 0.85)' : 'rgba(250, 248, 245, 0.85)',
+                backdropFilter: 'blur(12px)', zIndex: 110,
+                display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 40
+              }}>
+                <div style={{
+                  background: t.surfaceHi, border: `1px solid ${t.borderHi}`, borderRadius: 24,
+                  padding: '32px 32px 40px', maxWidth: 650, width: '100%', maxHeight: '85vh', overflowY: 'auto',
+                  boxShadow: `0 24px 60px ${dark?'rgba(0,0,0,0.6)':'rgba(0,0,0,0.1)'}`, position: 'relative'
+                }}>
+                  <button onClick={() => setActiveCard(null)} style={{ position: 'absolute', top: 24, right: 24, background: dark?'rgba(255,255,255,0.05)':'rgba(0,0,0,0.05)', border: 'none', color: t.muted, cursor: 'pointer', padding: 8, borderRadius: '50%', display: 'flex', alignItems: 'center', justifyContent: 'center', transition: 'all 0.2s' }} onMouseEnter={e => e.currentTarget.style.background = dark?'rgba(255,255,255,0.1)':'rgba(0,0,0,0.1)'} onMouseLeave={e => e.currentTarget.style.background = dark?'rgba(255,255,255,0.05)':'rgba(0,0,0,0.05)'}>
+                    <Icons.X size={18} />
+                  </button>
+                  
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 24 }}>
+                    <div style={{ 
+                      background: activeCard === 'fetch_flights' ? t.accentGlow : activeCard === 'fetch_hotels' ? `${t.amber}22` : `${t.green}22`, 
+                      color: activeCard === 'fetch_flights' ? t.accent : activeCard === 'fetch_hotels' ? t.amber : t.green, 
+                      padding: 10, borderRadius: 12 
+                    }}>
+                       {activeCard === 'fetch_flights' ? <Icons.Flight size={24} /> : activeCard === 'fetch_hotels' ? <Icons.Hotel size={24} /> : <Icons.Sun size={24} />}
+                    </div>
+                    <h2 style={{ fontSize: 24, fontWeight: 700, color: t.text, margin: 0 }}>
+                      {{ fetch_flights: 'Flights', fetch_hotels: 'Accommodations', fetch_weather: 'Environment & Weather' }[activeCard] || activeCard} Details
+                    </h2>
+                  </div>
+
+                  <div style={{ color: t.text, fontSize: 14, lineHeight: 1.7 }}>
+                    {(() => {
+                      const isCacheHit = agentState?.cache_status && agentState.cache_status.toLowerCase() === 'hit';
+                      const cacheAnswer = agentState?.cache_answer;
+                      let rawData = agentState?.planner_task_results?.[activeCard] 
+                        || agentState?.final_plan?.[activeCard] 
+                        || agentState?.planner_structured_results?.[activeCard]
+                        || (activeCard === 'fetch_weather' ? agentState?.trip_context : null);
+
+                      const extractCacheSection = (text, card) => {
+                        const labels = {
+                          fetch_flights: ['flights', 'flight', 'airfare', 'טיסות', 'טיסה', 'aviation', 'airline', 'depart', 'return'],
+                          fetch_hotels: ['hotels', 'hotel', 'accommodations', 'stay', 'lodging', 'מלונות', 'מלון', 'לינה'],
+                          fetch_weather: ['weather', 'climate', 'forecast', 'environment', 'context', 'סביבה', 'מזג אוויר', 'activities', 'experience', 'restaurants', 'transport', 'events', 'attractions', 'itinerary', 'plan', 'budget']
+                        };
+                        
+                        const target = labels[card] || [];
+                        const lines = String(text).split(/\r?\n/);
+                        let capturing = false;
+                        let buffer = [];
+                        let captureMode = null;
+                        let captureLevel = 0;
+
+                        for (let i = 0; i < lines.length; i++) {
+                          const line = lines[i];
+                          
+                          const headingMatch = line.match(/^(#{1,6})\s+(.*)$/);
+                          if (headingMatch) {
+                            const level = headingMatch[1].length;
+                            const title = headingMatch[2].toLowerCase();
+                            
+                            if (target.some(lbl => title.includes(lbl))) {
+                              capturing = true;
+                              captureMode = 'header';
+                              captureLevel = level;
+                              buffer = []; 
+                              continue; 
+                            } else if (capturing && captureMode === 'header' && level <= captureLevel) {
+                              break;
+                            } else if (capturing && captureMode === 'bold') {
+                              break;
+                            }
+                          }
+
+                          const boldMatch = line.match(/^\s*[-*]?\s*\*\*([^*]+)\*\*\s*:?/);
+                          if (boldMatch && !headingMatch) {
+                            const boldText = boldMatch[1].toLowerCase();
+                            
+                            if (!capturing && target.some(lbl => boldText.includes(lbl))) {
+                              capturing = true;
+                              captureMode = 'bold';
+                              buffer = [];
+                            } else if (capturing && captureMode === 'bold') {
+                              if (!target.some(lbl => boldText.includes(lbl))) {
+                                break; 
+                              }
+                            }
+                          }
+
+                          if (capturing) {
+                            buffer.push(line);
+                          }
+                        }
+
+                        if (buffer.length === 0) {
+                          for (let i = 0; i < lines.length; i++) {
+                            const normalized = lines[i].toLowerCase();
+                            if (target.some(lbl => normalized.includes(lbl))) {
+                              for (let j = i; j < lines.length; j++) {
+                                if (lines[j].trim() === '' && lines[j+1] && lines[j+1].trim() === '') break;
+                                buffer.push(lines[j]);
+                              }
+                              break;
+                            }
+                          }
+                        }
+
+                        if (buffer.length > 0) return buffer.join('\n').trim();
+                        return null;
+                      };
+
+                      if (!rawData && isCacheHit && typeof cacheAnswer === 'string') {
+                        rawData = extractCacheSection(cacheAnswer, activeCard);
+                      }
+
+                      if (!rawData) return <div style={{ padding: 20, textAlign: 'center', color: t.muted, background: t.surface, borderRadius: 16, border: `1px dashed ${t.border}` }}>No detailed information available yet.</div>;
+
+                      // --- 🌟 מנוע העיצוב החדש והסקסי למאמרים (Cache Hits) 🌟 ---
+                      const renderCacheString = (text) => {
+                        const lines = text.split('\n');
+                        const elements = [];
+                        let listBuffer = [];
+
+                        const flushList = () => {
+                          if (listBuffer.length > 0) {
+                            elements.push(
+                              <div className="sexy-list" key={`list-${elements.length}`} style={{ marginBottom: '16px' }}>
+                                {listBuffer.map((item, idx) => {
+                                  const parts = item.split(/(\*\*.*?\*\*|\$\d+(?:\.\d{2})?(?:\/night)?)/g);
+                                  return (
+                                    <div key={idx} className="sexy-list-item">
+                                      <span className="sexy-list-item-title">
+                                        {parts.map((part, pIdx) => {
+                                          if (part.startsWith('$')) return <span key={pIdx} style={{color: t.green, fontWeight: 800}}>{part}</span>;
+                                          if (part.startsWith('**') && part.endsWith('**')) return <strong key={pIdx} style={{color: t.text, fontWeight: 700}}>{part.slice(2, -2)}</strong>;
+                                          return part;
+                                        })}
+                                      </span>
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            );
+                            listBuffer = [];
+                          }
+                        };
+
+                        lines.forEach((line, index) => {
+                          const trimmed = line.trim();
+                          if (!trimmed) {
+                            flushList();
+                            return;
+                          }
+
+                          // זיהוי רשימות
+                          if (trimmed.match(/^[-*]\s+/) || trimmed.match(/^\d+\.\s+/)) {
+                            listBuffer.push(trimmed.replace(/^[-*]\s+/, '').replace(/^\d+\.\s+/, ''));
+                          } else {
+                            flushList();
+                            if (trimmed.startsWith('### ')) {
+                              elements.push(<h3 key={index} style={{ fontSize: 16, fontWeight: 600, margin: '16px 0 8px', color: t.text }}>{trimmed.replace(/^###\s+/, '').replace(/\*\*/g, '')}</h3>);
+                            } else if (trimmed.startsWith('## ')) {
+                              elements.push(<h2 key={index} style={{ fontSize: 18, fontWeight: 700, margin: '20px 0 10px', color: t.accent }}>{trimmed.replace(/^##\s+/, '').replace(/\*\*/g, '')}</h2>);
+                            } else if (trimmed.startsWith('# ')) {
+                              elements.push(<h1 key={index} style={{ fontSize: 22, fontWeight: 800, margin: '24px 0 12px', color: t.text }}>{trimmed.replace(/^#\s+/, '').replace(/\*\*/g, '')}</h1>);
+                            } else {
+                              if (trimmed.match(/^\*\*.*?\*\*\s*$/) || trimmed.match(/^\*\*.*?\*\*:/)) {
+                                  elements.push(<div key={index} style={{ fontSize: 15, fontWeight: 700, margin: '16px 0 6px', color: t.accent }}>{trimmed.replace(/\*\*/g, '')}</div>);
+                              } else {
+                                  elements.push(<div key={index} style={{ fontSize: 14.5, color: t.text, lineHeight: 1.6, marginBottom: '8px' }}>
+                                    {trimmed.split(/(\*\*.*?\*\*|\$\d+(?:\.\d{2})?(?:\/night)?)/g).map((part, pIdx) => {
+                                      if (part.startsWith('$')) return <span key={pIdx} style={{color: t.green, fontWeight: 800}}>{part}</span>;
+                                      if (part.startsWith('**') && part.endsWith('**')) return <strong key={pIdx} style={{color: t.text}}>{part.slice(2, -2)}</strong>;
+                                      return part;
+                                    })}
+                                  </div>);
+                              }
+                            }
+                          }
+                        });
+                        flushList();
+                        return <>{elements}</>;
+                      };
+                      // --------------------------------------------------------
+
+                      let data = rawData;
+                      
+                      // כאן אנחנו משתמשים במנוע החדש שלנו לטקסט!
+                      if (typeof rawData === 'string') {
+                        try { 
+                          data = JSON.parse(rawData); 
+                        } catch (e) {
+                          // אם זה טקסט רגיל (ולא JSON נקי) -> הפעל את העיצוב המודרני:
+                          return <div className="cache-modal-md">{renderCacheString(rawData)}</div>;
+                        }
+                      }
+
+                      // פונקציה שהופכת רשימות של טקסט ל"כרטיסיות" מתוך JSON נקי (Miss)
+                      const renderValue = (k, v) => {
+                        if (v === null || v === undefined || String(v).trim() === '') {
+                          return <span style={{ color: t.muted, opacity: 0.5 }}>—</span>;
+                        }
+                        if (k.toLowerCase() === 'price' && typeof v === 'number') {
+                          return <span style={{ color: t.green, fontWeight: 700 }}>${v}</span>;
+                        }
+                        if (typeof v === 'object') return JSON.stringify(v);
+                        
+                        const strVal = String(v).trim();
+                        
+                        // בדיקה אם הטקסט מכיל רשימה (נקודות, מקפים וכו')
+                        if (strVal.includes('\n- ') || strVal.includes('\n* ') || strVal.startsWith('- ') || strVal.startsWith('* ')) {
+                          const lines = strVal.split('\n').filter(l => l.trim());
+                          return (
+                            <div className="sexy-list">
+                              {lines.map((line, idx) => {
+                                const cleanLine = line.replace(/^[-*]\s*/, '').trim();
+                                if (!cleanLine) return null;
+                                
+                                const parts = cleanLine.split(/(\$\d+(?:\.\d{2})?(?:\/night)?)/);
+                                
+                                return (
+                                  <div key={idx} className="sexy-list-item">
+                                    <span className="sexy-list-item-title">
+                                      {parts.map((part, pIdx) => part.startsWith('$') ? <span key={pIdx} style={{color: t.green, fontWeight: 800}}>{part}</span> : part)}
+                                    </span>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          );
+                        }
+                        return <div style={{ whiteSpace: 'pre-wrap', lineHeight: 1.6, marginTop: '4px', fontSize: '14.5px' }}>{strVal}</div>;
+                      };
+
+                      if (Array.isArray(data)) {
+                        return (
+                          <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+                            {data.map((item, i) => (
+                              <div key={i} style={{ padding: '20px', display: 'flex', flexWrap: 'wrap', gap: '20px 32px', background: t.surface, border: `1px solid ${t.border}`, borderRadius: 16 }}>
+                                {typeof item === 'object' && item !== null ? (
+                                  Object.entries(item).map(([k, v]) => (
+                                    <div key={k} style={{ display: 'flex', flexDirection: 'column', flex: '1 1 200px' }}>
+                                      <span style={{ fontSize: 11, textTransform: 'uppercase', color: t.muted, fontWeight: 700, letterSpacing: '0.05em', marginBottom: 4 }}>
+                                        {k.replace(/_/g, ' ')}
+                                      </span>
+                                      <span style={{ fontSize: 15, fontWeight: 600, color: t.text, whiteSpace: 'pre-wrap', lineHeight: 1.5 }}>
+                                        {renderValue(k, v)}
+                                      </span>
+                                    </div>
+                                  ))
+                                ) : (
+                                  <span style={{ color: t.text }}>{String(item)}</span>
+                                )}
+                              </div>
+                            ))}
+                          </div>
+                        );
+                      }
+
+                      if (typeof data === 'object' && data !== null) {
+                        return (
+                          <div style={{ background: t.surface, border: `1px solid ${t.border}`, borderRadius: 16, padding: '20px', display: 'flex', flexWrap: 'wrap', gap: '20px 32px' }}>
+                            {Object.entries(data).map(([k, v]) => (
+                              <div key={k} style={{ display: 'flex', flexDirection: 'column', flex: '1 1 200px' }}>
+                                <span style={{ fontSize: 11, textTransform: 'uppercase', color: t.muted, fontWeight: 700, letterSpacing: '0.05em', marginBottom: 4 }}>
+                                  {k.replace(/_/g, ' ')}
+                                </span>
+                                <span style={{ fontSize: 15, fontWeight: 600, color: t.text, whiteSpace: 'pre-wrap', lineHeight: 1.5 }}>
+                                  {renderValue(k, v)}
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+                        );
+                      }
+
+                      return <div style={{ whiteSpace: 'pre-wrap', fontFamily: 'monospace', fontSize: 14, background: t.surface, padding: 20, borderRadius: 16 }}>{String(data)}</div>;
+                    })()}
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {/* ── Log Overlay ────────────────────────────────────────────────── */}
+      {logsOpen && (
+        <div style={{
+          position: 'fixed', inset: 0, zIndex: 900,
+          background: 'rgba(10,15,30,0.92)',
+          backdropFilter: 'blur(6px)',
+          display: 'flex', flexDirection: 'column',
+          padding: '24px 32px',
+        }}>
+          {/* Header */}
+          <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 16 }}>
+            <span style={{ color: '#38bdf8', fontFamily: 'monospace', fontWeight: 700, fontSize: 15, letterSpacing: '0.08em' }}>
+              🖥 BACKEND LOGS
+            </span>
+            <span style={{ color: '#475569', fontFamily: 'monospace', fontSize: 12 }}>{logLines.length} lines</span>
+            <div style={{ flex: 1 }} />
+            <button
+              onClick={() => setLogLines([])}
+              style={{ background: 'transparent', border: '1px solid #334155', color: '#64748b', borderRadius: 6, padding: '3px 12px', cursor: 'pointer', fontSize: 12, fontFamily: 'monospace' }}
+            >clear</button>
+            <button
+              onClick={() => setLogsOpen(false)}
+              style={{ background: '#334155', border: 'none', color: '#e2e8f0', borderRadius: 6, padding: '3px 14px', cursor: 'pointer', fontSize: 13, fontFamily: 'monospace' }}
+            >✕ close</button>
+          </div>
+
+          {/* Log lines */}
+          <div style={{
+            flex: 1, overflowY: 'auto',
+            background: '#070c18',
+            borderRadius: 12,
+            border: '1px solid #1e293b',
+            padding: '12px 16px',
+            fontFamily: 'monospace', fontSize: 12,
+          }}>
+            {logLines.length === 0 && (
+              <div style={{ color: '#475569', padding: 8 }}>Waiting for backend activity...</div>
+            )}
+            {logLines.map((line, i) => {
+              const lvl = (line.level || '').toUpperCase();
+              const color = lvl === 'ERROR' ? '#f87171'
+                : lvl === 'WARNING'  ? '#fbbf24'
+                : lvl === 'DEBUG'    ? '#6b7280'
+                : '#7dd3fc';
+              return (
+                <div key={i} style={{ display: 'flex', gap: 10, marginBottom: 3, lineHeight: '1.6' }}>
+                  <span style={{ color: '#334155', flexShrink: 0, minWidth: 64 }}>{line.time}</span>
+                  <span style={{ color, flexShrink: 0, minWidth: 60, fontWeight: 600 }}>{lvl}</span>
+                  <span style={{ color: '#818cf8', flexShrink: 0, minWidth: 140 }}>{line.name}</span>
+                  <span style={{ color: '#cbd5e1', wordBreak: 'break-all' }}>{line.message}</span>
+                </div>
+              );
+            })}
+            <div ref={logsEndRef} />
+          </div>
+        </div>
+      )}
+    </>
+    </GoogleOAuthProvider>
+  );
+}
