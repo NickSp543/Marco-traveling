@@ -37,6 +37,7 @@ from src.agents.validator_patterns import (
     VISA_COUNTRY_NAMES,
 )
 from src.prompts.loader import get_prompt
+from src.services.security_scorecard import scorecard
 from src.utils.logger import get_logger
 from src.utils.token_tracker import log_token_usage
 
@@ -296,6 +297,7 @@ class InputValidator:
         link = cls.detect_external_link(message)
         if link:
             verdict, reason = link
+            scorecard.record_malicious_url_blocked()
             return ValidationResult(
                 approved=False,
                 verdict=verdict,
@@ -498,6 +500,7 @@ def validate_input(user_message: str, *, is_hitl: bool = False) -> ValidationRes
         link = InputValidator.detect_external_link(user_message)
         if link:
             verdict, reason = link
+            scorecard.record_malicious_url_blocked()
             logger.info("Validator: HITL external link blocked.")
             return ValidationResult(
                 approved=False,

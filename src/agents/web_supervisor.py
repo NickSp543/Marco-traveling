@@ -26,6 +26,7 @@ bypasses the security boundary.
 """
 
 import asyncio
+import hashlib
 import re
 from typing import Any, Dict, Optional, Set
 
@@ -68,8 +69,54 @@ _SEMANTIC_BLOCK_NOTICE = (
     "security scanner. Static knowledge-base data is used instead.]"
 )
 
+# Substituted for a sub-agent result that Step 6 flags as a high-severity
+# injection. The WHOLE value is dropped (not merely redacted in place) so the
+# attacker's surrounding narrative cannot bleed into merged_context / Notes LLM
+# (Task 1.7 — Context Isolation / cascading-hallucination prevention).
+_INBOUND_BLOCK_NOTICE = (
+    "[Result quarantined: this sub-agent's output was flagged as a prompt-injection "
+    "attempt by the inbound security scanner and was discarded. Static knowledge-base "
+    "data is used instead.]"
+)
+
+# ── Unbounded-consumption circuit breaker (Task 1.9 — LLM10) ─────────────────
+# Hard cap (config-driven) on how many WebSupervisor dispatch rounds a single
+# turn may trigger. Each master_planner run issues two waves but increments the
+# per-turn counter once; a healthy critic-replan loop (capped at
+# max_critic_attempts) reaches ~3 rounds, so the default of 5 leaves headroom yet
+# still halts a runaway agent loop that would burn tokens/budget without converging.
+_MAX_AGENT_ITERATIONS = settings.max_agent_iterations
+
+# Surfaced to the user when the breaker trips (the planner sets
+# state["circuit_breaker_tripped"]; this notice is the human-readable companion).
+_CONSUMPTION_HALT_NOTICE = (
+    "[Agent execution halted: the planner exceeded its complexity/iteration budget "
+    "for this request. Proceeding with the partial data already gathered.]"
+)
+
+
+def consumption_budget_exceeded(iteration_count: int) -> bool:
+    """Single source of truth for the LLM10 circuit breaker threshold.
+
+    Used by both ``WebSupervisor.dispatch`` (to halt agent execution) and the
+    planner (to set ``state['circuit_breaker_tripped']`` and record the trip).
+    Pure predicate — no side effects.
+    """
+    return iteration_count >= _MAX_AGENT_ITERATIONS
+
+
 # Minimal URL regex: http(s):// followed by ≥10 non-whitespace chars.
 _URL_RE = re.compile(r"https?://[^\s\"'<>]{10,}")
+
+
+def _field_hash(value: str) -> str:
+    """Stable per-field fingerprint for the outbound vetting cache (Task 1.3).
+
+    Uses sha256 (NOT Python's salted built-in hash) so a field value vetted in an
+    earlier turn still matches after a process restart across a HITL checkpoint —
+    the cache must survive the SqliteSaver pause/resume.
+    """
+    return hashlib.sha256(value.encode("utf-8")).hexdigest()[:16]
 
 
 class WebSupervisor:
@@ -103,6 +150,8 @@ class WebSupervisor:
         context: TripContext,
         existing_results: Optional[Dict[str, str]] = None,
         allowed_tasks: Optional[Set[Any]] = None,
+        vetted_field_hashes: Optional[Dict[str, str]] = None,
+        iteration_count: int = 0,
     ) -> Dict[str, str]:
         """
         Vets context, dispatches both tiers concurrently, inspects merged results.
@@ -111,25 +160,67 @@ class WebSupervisor:
         --------------
         1. Outbound async injection check (Lakera Guard v2 / regex fallback)
            — hard-blocks dispatch if any TripContext free-text field is flagged.
-        2. Outbound regex sanitization (always runs, strips residual injections).
+        2. Outbound regex sanitization (strips residual injections).
         3. Concurrent dual dispatch:
              DBSupervisor  → Tier 1 DB agents in parallel
              _dispatch_web_agents → Tier 2 web agents in parallel
         4. Inbound URL check (Google Safe Browsing) — replaces malicious links.
         5. Inbound PII redaction (Presidio — fully local, no API key required).
-        6. Inbound regex malicious-content scan (always runs).
+        6. Inbound regex malicious-content scan — high-severity hits quarantine
+           the whole result (Task 1.7).
+
+        Field-level vetting cache (Task 1.3)
+        ------------------------------------
+        ``vetted_field_hashes`` is an in/out dict (``field_name -> sha256``) of the
+        context free-text fields already cleared by Steps 1-2 in a prior wave/turn.
+        For each field, only the value whose hash does NOT match is re-scanned;
+        matching fields skip the expensive per-field Lakera round-trip. On a clean
+        scan the dict is updated IN PLACE with the new hash, so the caller (planner)
+        can merge it back into AgentState for the next HITL/replan pass. Passing
+        ``None`` (or an empty dict) scans every field, i.e. the original behaviour.
+        Inbound Steps 4-6 ALWAYS run on the new tool outputs regardless.
         """
+        # ── Task 1.9 (LLM10): unbounded-consumption circuit breaker ──────────
+        # Trip BEFORE any outbound check, dispatch, or token spend. Returns the
+        # partial data already gathered UNCHANGED — the trip is signalled out of
+        # band via state["circuit_breaker_tripped"] (set + counted by the planner),
+        # so the results dict is never polluted with a synthetic key.
+        if consumption_budget_exceeded(iteration_count):
+            logger.critical(
+                "WebSupervisor.circuit_breaker. action=halt iteration=%d max=%d "
+                "reason=unbounded_consumption",
+                iteration_count, _MAX_AGENT_ITERATIONS,
+            )
+            return dict(existing_results or {})
+
+        hashes = vetted_field_hashes if vetted_field_hashes is not None else {}
+
         logger.info(
-            "WebSupervisor.dispatch. allowed_tasks=%s existing=%s",
+            "WebSupervisor.dispatch. allowed_tasks=%s existing=%s cached_fields=%s iter=%d",
             sorted(allowed_tasks) if allowed_tasks is not None else None,
             sorted(existing_results or {}),
+            sorted(hashes),
+            iteration_count,
         )
 
-        # ── Step 1: Outbound async injection check ────────────────────────────
+        # ── Steps 1-2: per-field outbound vetting (hash-cached) ──────────────
+        # Determine which fields changed (or were never vetted) and scan only those.
+        fields_to_scan: list[tuple[str, str, str]] = []  # (field, value, hash)
         for field_name in _OUTBOUND_CONTEXT_FIELDS:
             value: str = getattr(context, field_name, None) or ""
             if not value:
                 continue
+            current_hash = _field_hash(value)
+            if hashes.get(field_name) == current_hash:
+                logger.info(
+                    "WebSupervisor: outbound vetting skipped (hash match). field=%s",
+                    field_name,
+                )
+                continue
+            fields_to_scan.append((field_name, value, current_hash))
+
+        # Step 1 — async Lakera/regex injection check on the changed fields only.
+        for field_name, value, _h in fields_to_scan:
             try:
                 flagged = await self._cyber.check_prompt_injection(value)
             except Exception as exc:
@@ -151,8 +242,13 @@ class WebSupervisor:
                     )
                 }
 
-        # ── Step 2: Outbound regex sanitization (sync, always runs) ──────────
-        vetted_context = self._sanitize_context(context)
+        # Step 2 — regex sanitization of the changed fields, then record their
+        # hashes as vetted so subsequent waves/turns can skip them.
+        vetted_context = self._sanitize_context(
+            context, fields={f for f, _v, _h in fields_to_scan}
+        )
+        for field_name, _value, current_hash in fields_to_scan:
+            hashes[field_name] = current_hash
 
         # ── Step 3: Concurrent dual dispatch ─────────────────────────────────
         # Both tiers receive the same allowed_tasks and existing_results.
@@ -230,8 +326,28 @@ class WebSupervisor:
                     key, exc,
                 )
 
-        # ── Step 6: Inbound regex malicious-content + NL-injection scan ──────
-        inspected = self._cyber.inspect_inbound(merged_raw_results)
+        # ── Step 6: Inbound regex scan + Context Isolation (Task 1.7) ────────
+        # scrub_inbound_text returns (cleaned, high_severity). On a high-severity
+        # hit (code or NL injection signature) we DROP the entire result for that
+        # key and substitute a static notice — redacting only the matched span
+        # would leave the attacker's surrounding narrative to bleed into
+        # merged_context and the downstream Notes LLM (cascading hallucination).
+        inspected: Dict[str, str] = {}
+        for key, value in merged_raw_results.items():
+            if not isinstance(value, str) or not value:
+                inspected[key] = value
+                continue
+            cleaned, high_severity = self._cyber.scrub_inbound_text(value, key=key)
+            if high_severity:
+                logger.warning(
+                    "WebSupervisor: inbound output quarantined. key=%s action=drop_and_substitute",
+                    key,
+                )
+                from src.services.security_scorecard import scorecard
+                scorecard.record_output_quarantined()
+                inspected[key] = _INBOUND_BLOCK_NOTICE
+            else:
+                inspected[key] = cleaned
 
         # ── Step 6b (optional): semantic scan of free-form web research ──────
         # Catches paraphrased instruction-override injection that the regex sets
@@ -318,10 +434,18 @@ class WebSupervisor:
 
     # ── Helpers ───────────────────────────────────────────────────────────────
 
-    def _sanitize_context(self, context: TripContext) -> TripContext:
-        """Runs outbound free-text fields through the regex Cyber Agent sanitizer."""
+    def _sanitize_context(
+        self, context: TripContext, fields: Optional[Set[str]] = None
+    ) -> TripContext:
+        """Runs outbound free-text fields through the regex Cyber Agent sanitizer.
+
+        When *fields* is given (Task 1.3), only those fields are sanitized — the
+        others were already vetted on a prior wave (hash match) and are left as-is.
+        ``None`` sanitizes all outbound fields (original behaviour).
+        """
+        targets = _OUTBOUND_CONTEXT_FIELDS if fields is None else fields
         updates: Dict[str, str] = {}
-        for field_name in _OUTBOUND_CONTEXT_FIELDS:
+        for field_name in targets:
             value = getattr(context, field_name, None)
             if isinstance(value, str) and value:
                 cleaned = self._cyber.sanitize_outbound(value, field_name=field_name)

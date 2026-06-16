@@ -38,7 +38,7 @@ from src.agents.planner_dependencies import (
 from src.agents.planner_scheduler import build_scheduler_result, completed_tasks_from
 from src.agents.sub_agents.replanning_agent import analyze_replanning
 from src.agents.db_supervisor import DBSupervisor
-from src.agents.web_supervisor import WebSupervisor
+from src.agents.web_supervisor import WebSupervisor, consumption_budget_exceeded
 from src.config.city_registry import COUNTRY_BY_CITY as _DESTINATION_COUNTRY_BY_CITY
 from src.config.settings import settings
 from src.graph.state import AgentState
@@ -48,6 +48,7 @@ from src.models.trip_context import TripContext
 from src.services.plan_enricher import calculate_cost_if_possible, fill_missing_with_web
 from src.services.plan_generator import generate_final_plan
 from src.services.planner_result_parser import build_structured_tool_results
+from src.services.security_scorecard import scorecard
 from src.utils.logger import get_logger
 
 logger = get_logger("planner")
@@ -200,6 +201,30 @@ async def _run_master_planner_async(state: AgentState) -> dict:
                 "force_replan=True but no previous trip_context was found; running full planning flow."
             )
 
+    # Field-level outbound vetting cache (Task 1.3): a local copy of the per-field
+    # sha256 hashes already cleared in prior waves/turns. WebSupervisor mutates this
+    # dict in place — unchanged fields skip the slow Lakera/regex outbound scan,
+    # modified (e.g. HITL-edited) fields are re-scanned. Threaded through BOTH waves
+    # and merged back into AgentState below (operator.ior reducer on the key).
+    vetted_field_hashes: Dict[str, str] = dict(state.get("vetted_field_hashes") or {})
+
+    # Unbounded-consumption circuit breaker (Task 1.9 / LLM10): the per-turn count
+    # of master_planner rounds. Both waves of THIS round share the same value; the
+    # next round (e.g. a critic replan) sees count+1. WebSupervisor halts dispatch
+    # once it reaches max_agent_iterations. The trip is recorded ONCE here (not in
+    # the supervisor, which runs per-wave) and surfaced via state, never via the
+    # results dict. Persisted into updates on every return path.
+    iteration_count: int = state.get("agent_iteration_count", 0) or 0
+    next_iteration_count: int = iteration_count + 1
+    circuit_breaker_tripped: bool = consumption_budget_exceeded(iteration_count)
+    if circuit_breaker_tripped:
+        logger.critical(
+            "Master planner: consumption circuit breaker tripped. iteration=%d — "
+            "halting agent dispatch, proceeding with partial data.",
+            iteration_count,
+        )
+        scorecard.record_consumption_circuit_break()
+
     # P1-4.3 / P1-2.3: Start enrichment AFTER replanning (so it sees the final
     # deterministic_context) and run it concurrently with the first sub-agent wave.
     # asyncio.wait_for gives a hard timeout so a slow LLM never stalls the planner.
@@ -211,6 +236,8 @@ async def _run_master_planner_async(state: AgentState) -> dict:
         context=deterministic_context,
         existing_results=existing_task_results,
         allowed_tasks=allowed_tasks,
+        vetted_field_hashes=vetted_field_hashes,
+        iteration_count=iteration_count,
     )
     _enrichment_raw, initial_task_results = await asyncio.gather(
         _enrich_coro, _subagent_coro, return_exceptions=True
@@ -247,6 +274,9 @@ async def _run_master_planner_async(state: AgentState) -> dict:
             "messages": [AIMessage(content=_msg)],
             "trip_context": merged_context.model_dump(),
             "planning_mode": planning_mode,
+            "vetted_field_hashes": vetted_field_hashes,
+            "agent_iteration_count": next_iteration_count,
+            "circuit_breaker_tripped": circuit_breaker_tripped,
         }
 
     final_dependency_result = check_planner_dependencies(merged_context)
@@ -256,13 +286,28 @@ async def _run_master_planner_async(state: AgentState) -> dict:
     combined_existing_results = {**existing_task_results, **initial_task_results}
     logger.info("Planner reusable results after first wave=%s", list(combined_existing_results.keys()))
 
+    # Second wave: pass the SAME field-hash cache. Fields already vetted on the
+    # first wave (unchanged) skip the outbound Lakera/regex scan via hash match;
+    # any enrichment-derived field that newly appeared in merged_context (e.g.
+    # destination_country) has no cached hash and IS scanned (Task 1.3). Inbound
+    # checks always run on the new tool outputs inside WebSupervisor.dispatch().
     task_results = await run_sub_agents_async(
         context=merged_context,
         existing_results=combined_existing_results,
         allowed_tasks=allowed_tasks,
+        vetted_field_hashes=vetted_field_hashes,
+        iteration_count=iteration_count,
     )
 
     updates = _build_preference_state_updates(state, enrichment_result.preference_updates)
+    # Persist the field-level vetting cache (Task 1.3) — operator.ior merges it
+    # into AgentState so the next HITL/replan pass can skip unchanged fields.
+    updates["vetted_field_hashes"] = vetted_field_hashes
+    # Persist the consumption circuit-breaker state (Task 1.9): the counter so the
+    # next master_planner round (e.g. critic replan) sees the incremented value, and
+    # the trip flag as the dedicated out-of-band signal (never in the results dict).
+    updates["agent_iteration_count"] = next_iteration_count
+    updates["circuit_breaker_tripped"] = circuit_breaker_tripped
     updates["trip_context"] = merged_context.model_dump()
     updates["context_enrichment_status"] = (
         "completed" if enrichment_result.confidence > 0 else "failed"
@@ -391,6 +436,8 @@ async def run_sub_agents_async(
     context: TripContext,
     existing_results: Optional[Dict[str, str]] = None,
     allowed_tasks: Optional[Set[str]] = None,
+    vetted_field_hashes: Optional[Dict[str, str]] = None,
+    iteration_count: int = 0,
 ) -> Dict[str, str]:
     """
     Delegates to WebSupervisor, which coordinates both tiers:
@@ -398,11 +445,23 @@ async def run_sub_agents_async(
       - WebSupervisor → Tier 2 web agents (TransportWebAgent, StayWebAgent,
                         ExperienceWebAgent, ManagerWebAgent)
     CyberAgent Zero-Trust steps 1-2 (outbound) and 4-6 (inbound) wrap both tiers.
+
+    ``vetted_field_hashes`` is the in/out field-level vetting cache (Task 1.3):
+    WebSupervisor scans only the TripContext fields whose value-hash is absent or
+    changed, skipping the redundant per-field async Lakera scan for unchanged
+    fields, and updates the dict in place so the caller can persist it to state.
+    Inbound steps (4-6) always run on the new tool outputs.
+
+    ``iteration_count`` feeds the unbounded-consumption circuit breaker (Task 1.9):
+    once it reaches ``_MAX_AGENT_ITERATIONS`` the supervisor halts and returns the
+    partial data instead of dispatching the agents again.
     """
     return await _web_supervisor.dispatch(
         context=context,
         existing_results=existing_results,
         allowed_tasks=allowed_tasks,
+        vetted_field_hashes=vetted_field_hashes,
+        iteration_count=iteration_count,
     )
 
 

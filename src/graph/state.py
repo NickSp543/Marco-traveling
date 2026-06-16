@@ -2,6 +2,7 @@
 AgentState — central shared memory passed between all graph nodes.
 """
 
+import operator
 from typing import Annotated, Any, Dict, List, TypedDict
 
 from langgraph.graph.message import add_messages
@@ -111,6 +112,23 @@ class AgentState(TypedDict):
     over_budget: bool  # True when cheapest trip cost exceeds user's stated budget
 
     used_web_source: bool
+
+    # Unbounded-consumption circuit breaker (Task 1.9 / LLM10). Per-turn counter of
+    # WebSupervisor dispatch rounds; reset by extract_metadata, incremented once per
+    # master_planner run. When it reaches max_agent_iterations the supervisor halts
+    # agent execution and the planner proceeds on partial data. circuit_breaker_tripped
+    # is the dedicated out-of-band signal (set by the planner) so the breaker notice
+    # never pollutes planner_task_results.
+    agent_iteration_count: int
+    circuit_breaker_tripped: bool
+
+    # Field-level outbound vetting cache (Task 1.3). Maps a TripContext free-text
+    # field name → sha256 of the exact value last cleared by WebSupervisor's
+    # outbound Lakera/regex scan. Persists across HITL pauses (operator.ior merges
+    # the returned dict into the checkpoint) so unchanged fields skip re-vetting
+    # while modified fields are re-scanned. NOT reset per turn: a hash match always
+    # means that exact string already passed, so stale entries are self-correcting.
+    vetted_field_hashes: Annotated[Dict[str, str], operator.ior]
 
     # Structured final plan — populated after a complete plan is generated.
     # Deserialise with: FinalPlan(**state["final_plan"])

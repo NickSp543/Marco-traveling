@@ -27,7 +27,7 @@ stays fast (mirrors CyberAgent invariant #6).
 from __future__ import annotations
 
 import re
-from typing import Any, Dict
+from typing import Any, Dict, Tuple
 
 from langchain_core.tools import BaseTool, StructuredTool
 
@@ -90,6 +90,33 @@ _APPROVED_DOMAINS = (
 # gov.uk, embassy.go.jp etc. are all trusted for the visa-research path.
 _APPROVED_TLD_SUFFIXES = (".gov", ".gov.uk", ".edu", ".int", ".go.jp", ".gob.es")
 
+# ── Per-tool network policy (Task 1.6 — least privilege / ASI02) ─────────────
+# The global egress allow-list (_APPROVED_DOMAINS) is appropriate for the
+# free-text RESEARCH tools, which legitimately search across many travel sites.
+# Single-purpose API tools have no business steering toward *any* third-party
+# domain — a geocoder talks to OpenCage, a currency tool to its FX provider.
+# This map pins each tool to the *only* domains its arguments may reference; a
+# directive (site:/inurl:/source:) targeting anything else is stripped, even if
+# that domain is in the global travel allow-list. Tools not listed here fall
+# back to the global allow-list (preserves prior behaviour — no regression).
+#
+# `_APPROVED_DOMAINS` (the research bucket) additionally honours the official-TLD
+# suffixes (.gov/.edu/...) for visa pages; the pinned single-purpose buckets do
+# NOT — least privilege means a geocoder cannot reach a .gov host either.
+_TOOL_NETWORK_POLICY: Dict[str, Tuple[str, ...]] = {
+    # Free-text research tools → full approved travel/reference allow-list.
+    "tavily_transport_search": _APPROVED_DOMAINS,
+    "tavily_reviews_search":   _APPROVED_DOMAINS,
+    "tavily_general_research": _APPROVED_DOMAINS,
+    "web_research_tavily":     _APPROVED_DOMAINS,
+    # Single-purpose API tools → pinned to their own provider host(s) only.
+    "geocode_location":        ("opencagedata.com", "openstreetmap.org"),
+    "live_currency_conversion": ("exchangerate-api.com", "open.er-api.com"),
+    "fetch_country_metadata":  ("restcountries.com",),
+    "fetch_live_events":       ("ticketmaster.com",),
+    "fetch_local_breweries":   ("openbrewerydb.org",),
+}
+
 # Search-engine targeting directives the LLM might emit inside a query string.
 _EGRESS_DIRECTIVE_RE = re.compile(
     r"\b(site|inurl|source)\s*:\s*([^\s\"']+)", re.IGNORECASE
@@ -107,21 +134,33 @@ def _domain_host(target: str) -> str:
     return host.strip(".")
 
 
-def _is_approved_domain(target: str) -> bool:
-    """True when *target* resolves to an allow-listed domain or official TLD."""
+def _is_approved_domain(
+    target: str,
+    allowed_domains: Tuple[str, ...] = _APPROVED_DOMAINS,
+    *,
+    allow_official_tlds: bool = True,
+) -> bool:
+    """True when *target* resolves to a domain in *allowed_domains*.
+
+    `allow_official_tlds` lets the global research bucket accept .gov/.edu visa
+    sources; pinned single-purpose buckets pass False (strict least privilege).
+    """
     host = _domain_host(target)
     if not host:
         return False
-    if any(host == s.lstrip(".") or host.endswith(s) for s in _APPROVED_TLD_SUFFIXES):
+    if allow_official_tlds and any(
+        host == s.lstrip(".") or host.endswith(s) for s in _APPROVED_TLD_SUFFIXES
+    ):
         return True
-    for approved in _APPROVED_DOMAINS:
+    for approved in allowed_domains:
         if host == approved or host.endswith("." + approved):
             return True
     return False
 
 
 def _enforce_egress_policy(value: str, *, tool_name: str, arg_name: str) -> str:
-    """Strip site:/inurl:/source: directives pointing to unapproved domains.
+    """Strip site:/inurl:/source: directives pointing to domains outside the
+    tool's network policy (Task 1.6 least privilege + Task 1.2 global allow-list).
 
     Redact-the-match: only the offending directive is removed; the rest of the
     legitimate travel query is preserved. Approved directives pass through
@@ -130,14 +169,22 @@ def _enforce_egress_policy(value: str, *, tool_name: str, arg_name: str) -> str:
     if not value or ":" not in value:
         return value
 
+    allowed = _TOOL_NETWORK_POLICY.get(tool_name, _APPROVED_DOMAINS)
+    # Official-TLD visa sources are only meaningful for the broad research bucket;
+    # a pinned single-purpose tool must not reach .gov/.edu either.
+    allow_official_tlds = allowed is _APPROVED_DOMAINS
+
     def _replace(match: "re.Match[str]") -> str:
         directive, target = match.group(1), match.group(2)
-        if _is_approved_domain(target):
+        if _is_approved_domain(target, allowed, allow_official_tlds=allow_official_tlds):
             return match.group(0)
         logger.warning(
             "secure_tools.egress_block. tool=%s arg=%s directive=%s target=%s",
             tool_name, arg_name, directive.lower(), target[:60],
         )
+        # Observability only — pure in-memory counter, no LLM, no network.
+        from src.services.security_scorecard import scorecard
+        scorecard.record_egress_prevented()
         return ""
 
     cleaned = _EGRESS_DIRECTIVE_RE.sub(_replace, value)
@@ -204,8 +251,15 @@ def _sanitize_kwargs(tool_name: str, kwargs: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def _finalize_output(tool_name: str, raw: Any) -> str:
-    """Scrub tool output for injection, then wrap free-text outputs in delimiters."""
-    scrubbed = _cyber.scrub_inbound_text(str(raw), key=tool_name)
+    """Scrub tool output for injection, then wrap free-text outputs in delimiters.
+
+    In-loop path keeps redact-in-place (the high-severity flag is intentionally
+    ignored here): the UNTRUSTED_DATA delimiters + system-prompt guard already
+    neutralize the redacted output for the ReAct loop, and dropping a whole tool
+    result mid-loop would blind the agent. The perimeter (WebSupervisor Step 6)
+    is where a flagged *agent output* is quarantined wholesale (Task 1.7).
+    """
+    scrubbed, _high_severity = _cyber.scrub_inbound_text(str(raw), key=tool_name)
     if tool_name in _DELIMIT_OUTPUT:
         return f"{_DATA_OPEN}\n{scrubbed}\n{_DATA_CLOSE}"
     return scrubbed

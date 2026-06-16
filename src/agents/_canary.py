@@ -36,4 +36,9 @@ def make_canary() -> Tuple[str, str]:
 
 def leaked(token: str, output: str) -> bool:
     """True when the canary token appears in *output* (prompt was leaked)."""
-    return bool(token) and bool(output) and token in output
+    is_leak = bool(token) and bool(output) and token in output
+    if is_leak:
+        # Observability only — pure in-memory counter, no LLM, no network.
+        from src.services.security_scorecard import scorecard
+        scorecard.record_prompt_leak_prevented()
+    return is_leak

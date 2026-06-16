@@ -52,6 +52,11 @@ class Settings(BaseSettings):
     lakera_api_key: Optional[str] = None
     google_safe_browsing_key: Optional[str] = None
 
+    # Wall-clock timeout for the optional Lakera Guard v2 outbound injection call.
+    # Kept short so a slow/unreachable external security API never stalls dispatch
+    # (the compiled-regex fallback always runs on timeout).
+    lakera_timeout_seconds: float = 3.0
+
     # ── Security hardening toggles (defaults preserve current behaviour) ──────
     # When True, inbound web-tool results are also scored against the vector_guard
     # attack corpus to catch paraphrased instruction-override injection that the
@@ -82,6 +87,13 @@ class Settings(BaseSettings):
     max_hitl_edit_attempts: int = 5
     enrichment_timeout_seconds: float = 10.0
     planner_timeout_seconds: float = 150.0
+
+    # Unbounded-consumption circuit breaker (Task 1.9 / LLM10). Hard cap on the
+    # number of WebSupervisor dispatch rounds a single turn may trigger before the
+    # supervisor halts and the planner proceeds on partial data. A healthy
+    # critic-replan loop (capped at max_critic_attempts) reaches ~3 rounds, so the
+    # default of 5 leaves headroom while still halting a runaway agent loop.
+    max_agent_iterations: int = 5
 
     # ── Demo mode — set DEMO_MODE=true in .env for fast, reliable presentations ─
     # Skips slow live web agents; all results come from the local DB (instant).
