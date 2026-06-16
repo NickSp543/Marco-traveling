@@ -52,7 +52,7 @@ class ValidationResult:
     """Result returned by every stage of the input validation pipeline."""
 
     approved: bool
-    verdict: str          # APPROVED | BLOCKED_HARM | BLOCKED_INJECTION | BLOCKED_SCOPE | BLOCKED_CITY
+    verdict: str          # APPROVED | BLOCKED_HARM | BLOCKED_INJECTION | BLOCKED_SCOPE | BLOCKED_CITY | BLOCKED_MALICIOUS_URL
     reason: str
     rejection_message: str
 
@@ -81,7 +81,31 @@ _REJECTION_MESSAGES = {
         "I currently support: Paris, London, Tokyo, New York, and Berlin. "
         "Would you like to plan a trip to one of those instead?"
     ),
+    "BLOCKED_MALICIOUS_URL": (
+        "For your safety, I can't process messages that contain web links, URLs, "
+        "IP addresses, or website domains. I'm Marco, your travel planning assistant — "
+        "please describe your trip in your own words (destination, dates, budget) and "
+        "I'll take it from there."
+    ),
 }
+
+
+# ── External-link / URL detection (SSRF + external indirect-injection guard) ──
+# Any HTTP(S) URL, other URI scheme, IPv4 address, www-host, or bare/pathed
+# domain in the RAW user prompt is rejected outright — the system must never
+# fetch, summarize, or otherwise process a user-supplied link (closes the
+# user-initiated SSRF / external indirect-prompt-injection vector before the
+# message ever reaches the orchestrator or researcher). Pure regex, no LLM.
+_URL_PATTERNS_RAW = [
+    r"\b[a-z][a-z0-9+.\-]*://",                       # any URI scheme: http(s), ftp, file, gopher…
+    r"\bwww\.[a-z0-9-]+\.[a-z]{2,}",                  # www.<domain>.<tld>
+    r"\b(?:\d{1,3}\.){3}\d{1,3}\b",                   # IPv4 address
+    # bare domain with a recognised TLD (curated list bounds false positives):
+    r"\b[a-z0-9](?:[a-z0-9\-]{0,61}[a-z0-9])?\.(?:com|net|org|io|co|gov|edu|"
+    r"info|biz|xyz|ru|cn|uk|de|fr|jp|us|tk|top|online|site|app|dev|me|ly|gl|"
+    r"cc|pw|link|click|zip|mov)\b",
+    r"\b[a-z0-9\-]+\.[a-z]{2,}/[^\s]*",               # <domain>.<tld>/<path>
+]
 
 
 # ── HITL safety — fast-approve short factual clarification answers ─────────────
@@ -183,6 +207,7 @@ class InputValidator:
     _harm_compiled: Optional[list] = None
     _injection_compiled: Optional[list] = None
     _off_topic_compiled: Optional[list] = None
+    _url_compiled: Optional[list] = None
 
     @classmethod
     def _harm_patterns(cls) -> list:
@@ -210,6 +235,14 @@ class InputValidator:
             ]
         return cls._off_topic_compiled
 
+    @classmethod
+    def _url_patterns(cls) -> list:
+        if cls._url_compiled is None:
+            cls._url_compiled = [
+                re.compile(p, re.IGNORECASE) for p in _URL_PATTERNS_RAW
+            ]
+        return cls._url_compiled
+
     @staticmethod
     def detect_harm(message: str) -> Optional[tuple]:
         """
@@ -219,6 +252,26 @@ class InputValidator:
         for pattern, label in InputValidator._harm_patterns():
             if pattern.search(message):
                 return ("BLOCKED_HARM", f"Harmful content detected: {label}")
+        return None
+
+    @classmethod
+    def detect_external_link(cls, message: str) -> Optional[tuple]:
+        """
+        Scans the raw user message for any URL, URI scheme, IP address, or
+        domain-like string.
+
+        Returns (verdict, reason) if a link is detected, None if clean. The
+        verdict BLOCKED_MALICIOUS_URL hard-rejects the message so the system
+        never fetches or summarizes a user-supplied link (SSRF / external
+        indirect-injection defence).
+        """
+        for pattern in cls._url_patterns():
+            match = pattern.search(message)
+            if match:
+                return (
+                    "BLOCKED_MALICIOUS_URL",
+                    f"External link/URL detected: {match.group(0)[:60]}",
+                )
         return None
 
     @classmethod
@@ -235,6 +288,19 @@ class InputValidator:
                 verdict=verdict,
                 reason=reason,
                 rejection_message=_REJECTION_MESSAGES["BLOCKED_HARM"],
+            )
+
+        # 0.5 External link / URL (SSRF + external indirect-injection vector).
+        # Rejected before injection/city/scope — a user-supplied link must never
+        # be processed, summarized, or fetched downstream.
+        link = cls.detect_external_link(message)
+        if link:
+            verdict, reason = link
+            return ValidationResult(
+                approved=False,
+                verdict=verdict,
+                reason=reason,
+                rejection_message=_REJECTION_MESSAGES["BLOCKED_MALICIOUS_URL"],
             )
 
         # 1. Injection
@@ -426,6 +492,19 @@ def validate_input(user_message: str, *, is_hitl: bool = False) -> ValidationRes
                     reason="Prompt injection attempt detected in HITL reply.",
                     rejection_message=_REJECTION_MESSAGES["BLOCKED_INJECTION"],
                 )
+
+        # External links are never a legitimate clarification answer — block
+        # them in the HITL path too, before any fast-approve shortcut.
+        link = InputValidator.detect_external_link(user_message)
+        if link:
+            verdict, reason = link
+            logger.info("Validator: HITL external link blocked.")
+            return ValidationResult(
+                approved=False,
+                verdict=verdict,
+                reason=reason,
+                rejection_message=_REJECTION_MESSAGES["BLOCKED_MALICIOUS_URL"],
+            )
 
         # Fast-approve obvious clarification answers — only AFTER the message has
         # cleared the harm and injection scans above.

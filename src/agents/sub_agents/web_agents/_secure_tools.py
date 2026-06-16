@@ -26,6 +26,7 @@ stays fast (mirrors CyberAgent invariant #6).
 
 from __future__ import annotations
 
+import re
 from typing import Any, Dict
 
 from langchain_core.tools import BaseTool, StructuredTool
@@ -59,6 +60,95 @@ _ARG_POLICY: Dict[str, Dict[str, int]] = {
     "fetch_live_events":       {"city": 40},
     "fetch_local_breweries":   {"city": 40},
 }
+
+# ── Egress domain allow-list (Task 1.2 — data-exfiltration / SSRF steering) ──
+# The LLM controls the free-text Tavily `query` arg. A poisoned earlier result
+# could steer a later query toward an attacker domain via a search-engine
+# directive — `site:attacker.com`, `inurl:evil.io`, `source:exfil.net` — turning
+# the search tool into an outbound channel. We allow ONLY authoritative travel /
+# reference domains; any directive pointing elsewhere is stripped in place
+# (redact-the-match) while the rest of the legitimate travel query is preserved.
+# Pure regex, no LLM, no network — honours CyberAgent invariant #6.
+_APPROVED_DOMAINS = (
+    # Flights / transport
+    "google.com", "flights.google.com", "skyscanner.com", "kayak.com",
+    "momondo.com", "expedia.com", "kiwi.com", "rome2rio.com", "trainline.com",
+    "seatguru.com",
+    # Stays
+    "booking.com", "hotels.com", "airbnb.com", "tripadvisor.com", "agoda.com",
+    "trivago.com", "hostelworld.com",
+    # Experiences / events
+    "ticketmaster.com", "getyourguide.com", "viator.com", "eventbrite.com",
+    "openbrewerydb.org", "atlasobscura.com",
+    # Reference / authoritative
+    "wikipedia.org", "wikivoyage.org", "timeanddate.com", "xe.com",
+    "numbeo.com", "openstreetmap.org",
+)
+
+# Whole-TLD allow-list: official government, educational and inter-governmental
+# sources (e.g. embassy / visa pages). Matched by suffix, so travel.state.gov,
+# gov.uk, embassy.go.jp etc. are all trusted for the visa-research path.
+_APPROVED_TLD_SUFFIXES = (".gov", ".gov.uk", ".edu", ".int", ".go.jp", ".gob.es")
+
+# Search-engine targeting directives the LLM might emit inside a query string.
+_EGRESS_DIRECTIVE_RE = re.compile(
+    r"\b(site|inurl|source)\s*:\s*([^\s\"']+)", re.IGNORECASE
+)
+
+
+def _domain_host(target: str) -> str:
+    """Reduce a directive target (URL / domain / domain+path) to a bare host."""
+    host = target.strip().lower()
+    host = re.sub(r"^https?://", "", host)   # drop scheme
+    host = host.split("/", 1)[0]             # drop path
+    host = host.split("?", 1)[0].split("#", 1)[0]
+    host = host.split("@")[-1]               # drop any user-info
+    host = host.split(":", 1)[0]             # drop port
+    return host.strip(".")
+
+
+def _is_approved_domain(target: str) -> bool:
+    """True when *target* resolves to an allow-listed domain or official TLD."""
+    host = _domain_host(target)
+    if not host:
+        return False
+    if any(host == s.lstrip(".") or host.endswith(s) for s in _APPROVED_TLD_SUFFIXES):
+        return True
+    for approved in _APPROVED_DOMAINS:
+        if host == approved or host.endswith("." + approved):
+            return True
+    return False
+
+
+def _enforce_egress_policy(value: str, *, tool_name: str, arg_name: str) -> str:
+    """Strip site:/inurl:/source: directives pointing to unapproved domains.
+
+    Redact-the-match: only the offending directive is removed; the rest of the
+    legitimate travel query is preserved. Approved directives pass through
+    untouched.
+    """
+    if not value or ":" not in value:
+        return value
+
+    def _replace(match: "re.Match[str]") -> str:
+        directive, target = match.group(1), match.group(2)
+        if _is_approved_domain(target):
+            return match.group(0)
+        logger.warning(
+            "secure_tools.egress_block. tool=%s arg=%s directive=%s target=%s",
+            tool_name, arg_name, directive.lower(), target[:60],
+        )
+        return ""
+
+    cleaned = _EGRESS_DIRECTIVE_RE.sub(_replace, value)
+    # Tidy artefacts left behind: dangling boolean operators and double spaces
+    # (e.g. "... OR  OR site:skyscanner.com" → "... OR site:skyscanner.com").
+    cleaned = re.sub(r"\b(?:OR|AND)\b(?:\s+\b(?:OR|AND)\b)+", lambda m: m.group(0).split()[0], cleaned, flags=re.IGNORECASE)
+    cleaned = re.sub(r"(?:^|\s)(?:OR|AND)\s*$", "", cleaned, flags=re.IGNORECASE)
+    cleaned = re.sub(r"^\s*(?:OR|AND)\s+", "", cleaned, flags=re.IGNORECASE)
+    cleaned = re.sub(r"\s{2,}", " ", cleaned)
+    return cleaned.strip()
+
 
 # Tools whose free-text OUTPUT is wrapped in explicit untrusted-data delimiters
 # before re-entering the ReAct loop. Safe ONLY for narrative outputs that are
@@ -96,6 +186,9 @@ def _sanitize_arg(tool_name: str, name: str, value: Any) -> Any:
     if not isinstance(value, str) or not value:
         return value
     cleaned = _cyber.sanitize_outbound(value, field_name=f"{tool_name}.{name}")
+    # Egress allow-list: strip search directives steering toward unapproved
+    # domains before the tool ever runs (closes the LLM-driven exfil channel).
+    cleaned = _enforce_egress_policy(cleaned, tool_name=tool_name, arg_name=name)
     limit = _arg_limit(tool_name, name)
     if len(cleaned) > limit:
         logger.warning(
