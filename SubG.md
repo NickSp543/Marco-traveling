@@ -57,3 +57,58 @@ graph TD
     TIER2 -. "every tool call" .-> SECTOOL
     TIER1 & TIER2 -- "new results" --> MERGE
     MERGE --> STEP4 --> STEP5 --> STEP6 --> STEP6B --> MP_OUT
+
+---
+
+## Researcher Sub-Graph — Parallel Execution Flow (Epic 1, Task 1.1 + Step 2)
+
+*The `researcher` answers factual travel lookups on the NON-planning path. It holds its **own isolated `CyberAgent`** (outside the `WebSupervisor` boundary, invariant #5). Epic 1 wrapped every researcher tool with `secure_tool` and converted the sequential ReAct loop into a **bounded loop with per-wave parallel tool fan-out** (`asyncio.gather`), collapsing N serial tool round-trips into one concurrent burst per wave.*
+
+```mermaid
+graph TD
+    classDef node      fill:#E3F2FD,stroke:#1E88E5,stroke-width:2px
+    classDef secStep   fill:#FCEAEA,stroke:#E91E63,stroke-width:1px,stroke-dasharray:4
+    classDef blockNode fill:#FFCDD2,stroke:#B71C1C,stroke-width:2px
+    classDef gather    fill:#FFF9C4,stroke:#F9A825,stroke-width:2px
+
+    IN(["researcher_node (sync LangGraph node)\nrun_researcher(state)"]):::node
+    BRIDGE["_run_async_safely\nThreadPoolExecutor(1) + asyncio.run\nclean event loop in async hosts (invariant #13-style)"]:::node
+
+    INJ{"_cyber.check_prompt_injection(user_msg)\n(Lakera v2 / regex fallback)"}:::secStep
+    BLOCK(["BLOCKED — prompt injection\nreturn safe refusal"]):::blockNode
+
+    CORE["_aresearch (async core)\nmodel.bind_tools(_SECURE_TOOLS)\nsystem += UNTRUSTED_DATA_GUARD + parallel directive + canary"]:::node
+
+    WAVE{"reasoning wave < _MAX_RESEARCH_WAVES?\nmodel.ainvoke(conversation)"}:::node
+    TOOLS{"response.tool_calls?"}:::node
+
+    GATHER["asyncio.gather over ALL tool_calls in this wave\n— executed CONCURRENTLY —"]:::gather
+    T1["secure_tool(tool_a).ainvoke\narg cap + egress allow-list + output scrub"]:::secStep
+    T2["secure_tool(tool_b).ainvoke"]:::secStep
+    T3["secure_tool(tool_c).ainvoke"]:::secStep
+    APPEND["append ToolMessages → loop to next wave\n(dedupe identical (name,args) → loop guard)"]:::node
+
+    CANARY{"_canary leaked in final answer?"}:::secStep
+    LEAK(["DROP output → safe fallback\nSCORECARD: prompt_leaks_prevented++"]):::blockNode
+    OUTSEC["_secure_response_async\nawait redact PII (Presidio) + block malicious URLs"]:::secStep
+    OUT(["AIMessage → END"]):::node
+
+    IN --> BRIDGE --> INJ
+    INJ -- "flagged" --> BLOCK
+    INJ -- "clean" --> CORE --> WAVE
+    WAVE -- "yes" --> TOOLS
+    TOOLS -- "tool calls" --> GATHER
+    GATHER --> T1 & T2 & T3
+    T1 & T2 & T3 --> APPEND --> WAVE
+    TOOLS -- "final answer" --> CANARY
+    CANARY -- "yes" --> LEAK
+    CANARY -- "no" --> OUTSEC --> OUT
+    WAVE -- "budget reached" --> OUT
+```
+
+**Key properties**
+
+- **Parallelism:** within each wave, every tool the model requests runs concurrently via `asyncio.gather` — independent lookups (flights + hotels + visa) no longer serialize. The system prompt's *parallel directive* nudges the model to batch independent tool calls into one wave.
+- **In-loop hardening:** all tools are `secure_tool`-wrapped (arg cap, `_TOOL_NETWORK_POLICY` egress allow-list, output injection-scrub, `<<UNTRUSTED_DATA>>` delimiters). The async-native `web_search` tool exposes a `coroutine` (off-loads the blocking Tavily call via `asyncio.to_thread`) so it never blocks the event loop during fan-out.
+- **Isolation:** the worker-thread bridge (`_run_async_safely`) runs the async core in a dedicated event loop per turn (two short-lived calls: the injection probe, then the research core) — required because the LangGraph node is dispatched synchronously via `graph.stream`.
+- **Canary + outbound scrub:** a per-run canary token catches system-prompt leakage (drop → `prompt_leaks_prevented++`); the final answer is PII-redacted and URL-scanned by the researcher's own `CyberAgent` before return.

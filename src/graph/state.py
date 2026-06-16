@@ -113,6 +113,15 @@ class AgentState(TypedDict):
 
     used_web_source: bool
 
+    # Unbounded-consumption circuit breaker (Task 1.9 / LLM10). Per-turn counter of
+    # WebSupervisor dispatch rounds; reset by extract_metadata, incremented once per
+    # master_planner run. When it reaches max_agent_iterations the supervisor halts
+    # agent execution and the planner proceeds on partial data. circuit_breaker_tripped
+    # is the dedicated out-of-band signal (set by the planner) so the breaker notice
+    # never pollutes planner_task_results.
+    agent_iteration_count: int
+    circuit_breaker_tripped: bool
+
     # Field-level outbound vetting cache (Task 1.3). Maps a TripContext free-text
     # field name → sha256 of the exact value last cleared by WebSupervisor's
     # outbound Lakera/regex scan. Persists across HITL pauses (operator.ior merges

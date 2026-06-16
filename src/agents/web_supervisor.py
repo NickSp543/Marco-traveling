@@ -79,6 +79,32 @@ _INBOUND_BLOCK_NOTICE = (
     "data is used instead.]"
 )
 
+# ── Unbounded-consumption circuit breaker (Task 1.9 — LLM10) ─────────────────
+# Hard cap (config-driven) on how many WebSupervisor dispatch rounds a single
+# turn may trigger. Each master_planner run issues two waves but increments the
+# per-turn counter once; a healthy critic-replan loop (capped at
+# max_critic_attempts) reaches ~3 rounds, so the default of 5 leaves headroom yet
+# still halts a runaway agent loop that would burn tokens/budget without converging.
+_MAX_AGENT_ITERATIONS = settings.max_agent_iterations
+
+# Surfaced to the user when the breaker trips (the planner sets
+# state["circuit_breaker_tripped"]; this notice is the human-readable companion).
+_CONSUMPTION_HALT_NOTICE = (
+    "[Agent execution halted: the planner exceeded its complexity/iteration budget "
+    "for this request. Proceeding with the partial data already gathered.]"
+)
+
+
+def consumption_budget_exceeded(iteration_count: int) -> bool:
+    """Single source of truth for the LLM10 circuit breaker threshold.
+
+    Used by both ``WebSupervisor.dispatch`` (to halt agent execution) and the
+    planner (to set ``state['circuit_breaker_tripped']`` and record the trip).
+    Pure predicate — no side effects.
+    """
+    return iteration_count >= _MAX_AGENT_ITERATIONS
+
+
 # Minimal URL regex: http(s):// followed by ≥10 non-whitespace chars.
 _URL_RE = re.compile(r"https?://[^\s\"'<>]{10,}")
 
@@ -125,6 +151,7 @@ class WebSupervisor:
         existing_results: Optional[Dict[str, str]] = None,
         allowed_tasks: Optional[Set[Any]] = None,
         vetted_field_hashes: Optional[Dict[str, str]] = None,
+        iteration_count: int = 0,
     ) -> Dict[str, str]:
         """
         Vets context, dispatches both tiers concurrently, inspects merged results.
@@ -153,13 +180,27 @@ class WebSupervisor:
         ``None`` (or an empty dict) scans every field, i.e. the original behaviour.
         Inbound Steps 4-6 ALWAYS run on the new tool outputs regardless.
         """
+        # ── Task 1.9 (LLM10): unbounded-consumption circuit breaker ──────────
+        # Trip BEFORE any outbound check, dispatch, or token spend. Returns the
+        # partial data already gathered UNCHANGED — the trip is signalled out of
+        # band via state["circuit_breaker_tripped"] (set + counted by the planner),
+        # so the results dict is never polluted with a synthetic key.
+        if consumption_budget_exceeded(iteration_count):
+            logger.critical(
+                "WebSupervisor.circuit_breaker. action=halt iteration=%d max=%d "
+                "reason=unbounded_consumption",
+                iteration_count, _MAX_AGENT_ITERATIONS,
+            )
+            return dict(existing_results or {})
+
         hashes = vetted_field_hashes if vetted_field_hashes is not None else {}
 
         logger.info(
-            "WebSupervisor.dispatch. allowed_tasks=%s existing=%s cached_fields=%s",
+            "WebSupervisor.dispatch. allowed_tasks=%s existing=%s cached_fields=%s iter=%d",
             sorted(allowed_tasks) if allowed_tasks is not None else None,
             sorted(existing_results or {}),
             sorted(hashes),
+            iteration_count,
         )
 
         # ── Steps 1-2: per-field outbound vetting (hash-cached) ──────────────

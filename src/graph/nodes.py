@@ -64,6 +64,9 @@ def extract_metadata(state: AgentState) -> dict:
         "used_web_source": False,
         "final_plan": {},
         "over_budget": False,
+        # Task 1.9 (LLM10): reset the per-turn consumption circuit-breaker state.
+        "agent_iteration_count": 0,
+        "circuit_breaker_tripped": False,
     }
 
     if not messages:

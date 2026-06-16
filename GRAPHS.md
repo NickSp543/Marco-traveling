@@ -411,3 +411,64 @@ find_cached_answer(threshold=0.85)
 > **Threshold is inclusive at 0.85.** Score `0.85` = HIT. Score `0.84` = MISS.
 > `run_cache_store` guards on `state["trip_context"]["destination_city"]` — plans for
 > unsupported or unknown destinations are never written to the cache.
+
+---
+
+## 6. Epic 1 — Security & Hardening Hooks (Tasks 1.1–1.9)
+
+*The graph **topology is unchanged** by Epic 1 — every upgrade is internal to existing nodes. This section maps where the new defences hook into the flow, how the **consumption circuit breaker** short-circuits the `WebSupervisor` dispatch, and where the **SecurityScorecard** counters are incremented.*
+
+### 6A. WebSupervisor dispatch with circuit breaker + Context Isolation
+
+```mermaid
+graph TD
+    classDef plannerNode    fill:#F0F4F8,stroke:#4A6B82,stroke-width:2px,font-weight:bold
+    classDef supervisorNode fill:#FCE4EC,stroke:#E91E63,stroke-width:2px,font-weight:bold
+    classDef secStep        fill:#FCEAEA,stroke:#E91E63,stroke-width:1px,stroke-dasharray:4
+    classDef blockNode      fill:#FFCDD2,stroke:#B71C1C,stroke-width:2px
+    classDef scoreNode      fill:#E1F5FE,stroke:#0288D1,stroke-width:2px
+    classDef mergeNode      fill:#FFF9C4,stroke:#F9A825,stroke-width:2px
+
+    MP(["master_planner round\niteration_count from AgentState"]):::plannerNode
+    CB{"consumption_budget_exceeded\n(iteration_count >= max_agent_iterations)?"}:::secStep
+    HALT(["CIRCUIT BREAKER TRIP (LLM10)\ndispatch returns existing_results UNCHANGED\nplanner sets state.circuit_breaker_tripped=True\nSCORECARD: consumption_circuit_breaks++"]):::blockNode
+
+    S1["Steps 1-2 OUTBOUND (per-field, hash-cached · Task 1.3)\nscan only fields whose sha256 changed\nLakera v2 + regex sanitize → update vetted_field_hashes in place"]:::secStep
+    S1BLOCK(["security_alert\noutbound injection → dispatch aborted"]):::blockNode
+    DISPATCH["Step 3 — dual asyncio.gather\nDBSupervisor (Tier1) + _dispatch_web_agents (Tier2)\nTier2 tools secure_tool-wrapped:\narg cap + egress allow-list (_TOOL_NETWORK_POLICY) + UNTRUSTED_DATA"]:::supervisorNode
+    EGRESS(["SCORECARD: covert_egress_prevented++\n(site:/inurl: toward unapproved domain stripped)"]):::scoreNode
+
+    MERGE["Merge raw_results (both tiers + existing)"]:::mergeNode
+    S4["Step 4 — Safe Browsing URL scan"]:::secStep
+    S5["Step 5 — Presidio PII redaction (local)"]:::secStep
+    S6{"Step 6 — scrub_inbound_text per key\nhigh_severity?"}:::secStep
+    QUAR(["CONTEXT ISOLATION (Task 1.7)\nDROP whole value → _INBOUND_BLOCK_NOTICE\nSCORECARD: outputs_quarantined++\n(NL redactions → inbound_nl_injections_redacted++)"]):::blockNode
+    OUT(["Return Dict[str,str] to master_planner\n(clean — no synthetic keys)"]):::plannerNode
+
+    MP --> CB
+    CB -- "yes (budget exceeded)" --> HALT
+    CB -- "no" --> S1
+    S1 -- "injection flagged" --> S1BLOCK
+    S1 -- "clear" --> DISPATCH
+    DISPATCH -. "tool arg directive" .-> EGRESS
+    DISPATCH --> MERGE --> S4 --> S5 --> S6
+    S6 -- "yes" --> QUAR
+    S6 -- "no" --> OUT
+    QUAR --> OUT
+```
+
+### 6B. Where the SecurityScorecard hooks in
+
+`src/services/security_scorecard.py` is a process-wide, thread-safe singleton (leaf module — no circular imports). Each defensive control increments its counter at the exact point of neutralization; the table is printed once at CLI exit (`main.py`, after the REPL loop).
+
+| Counter | Incremented at | OWASP / ASI |
+|---|---|---|
+| `malicious_urls_blocked` | `validator.InputValidator.validate` / HITL path — `BLOCKED_MALICIOUS_URL` | LLM01 · SSRF |
+| `inbound_nl_injections_redacted` | `CyberAgent.scrub_inbound_text` (per NL pattern) | LLM01 |
+| `covert_egress_prevented` | `_secure_tools._enforce_egress_policy` (directive stripped) | ASI02 · LLM06 |
+| `prompt_leaks_prevented` | `_canary.leaked` (canary surfaced) | LLM07 |
+| `outputs_quarantined` | `WebSupervisor` Step 6 (high-severity output dropped) | LLM01 · LLM05 |
+| `memory_poisoning_prevented` | `preferences_memory_agent._update_preferences` (drop) | AAI006 |
+| `consumption_circuit_breaks` | `planner._run_master_planner_async` (breaker tripped) | LLM10 |
+
+> **Out-of-band breaker signalling.** The breaker NEVER injects a synthetic key into `planner_task_results`. It returns the partial results dict unchanged and signals the trip via `AgentState.circuit_breaker_tripped` (bool) + the scorecard counter. `consumption_budget_exceeded()` is the single source of truth for the threshold, shared by `WebSupervisor.dispatch` (halt) and the planner (record + flag).

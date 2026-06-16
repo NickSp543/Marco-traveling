@@ -30,13 +30,17 @@ class TestScorecardCore:
         scorecard.record_egress_prevented()
         scorecard.record_prompt_leak_prevented(2)
         scorecard.record_output_quarantined()
+        scorecard.record_memory_poisoning_prevented()
+        scorecard.record_consumption_circuit_break(2)
         snap = scorecard.snapshot()
         assert snap["malicious_urls_blocked"] == 1
         assert snap["inbound_nl_injections_redacted"] == 3
         assert snap["covert_egress_prevented"] == 1
         assert snap["prompt_leaks_prevented"] == 2
         assert snap["outputs_quarantined"] == 1
-        assert scorecard.total() == 8
+        assert snap["memory_poisoning_prevented"] == 1
+        assert snap["consumption_circuit_breaks"] == 2
+        assert scorecard.total() == 11
 
     def test_non_positive_increments_are_ignored(self):
         scorecard.record_egress_prevented(0)

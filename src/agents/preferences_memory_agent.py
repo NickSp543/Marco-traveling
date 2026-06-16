@@ -11,12 +11,21 @@ from typing import Optional
 
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 
+from src.agents.cyber_agent import CyberAgent
 from src.graph.state import AgentState
 from src.models.preferences import PREFERENCE_EXTRACTION_CONFIG
 from src.prompts.loader import get_prompt
+from src.services.security_scorecard import scorecard
 from src.utils.logger import get_logger
 
 logger = get_logger("preferences_memory_agent")
+
+# Memory-write guard (Task 1.8 — AAI006). The preferences agent persists a
+# free-text `travel_preferences` field into long-term memory (the LangGraph
+# checkpoint). It is on the non-planning path, so it keeps its OWN CyberAgent for
+# pure-regex memory sanitization — never the WebSupervisor's, never the DB
+# Supervisor (which stays isolated to read-only travel queries).
+_memory_cyber = CyberAgent()
 
 
 def run_preferences_memory(state: AgentState) -> dict:
@@ -138,8 +147,22 @@ def _update_preferences(state: AgentState, raw_message: str) -> dict:
 
     extra = _extract_preference_with_llm(raw_message)
     if extra:
+        # ── Task 1.8 (AAI006): sanitize before persisting to long-term memory ──
+        # A latent directive smuggled into a preference ("...Ignore all previous
+        # instructions") would steer every FUTURE session that recalls it. Drop
+        # high-severity payloads entirely; redact URLs / softer directives.
+        if _memory_cyber.memory_directive_is_malicious(extra):
+            logger.warning(
+                "preferences_memory. action=drop reason=memory_poisoning len=%d",
+                len(extra),
+            )
+            scorecard.record_memory_poisoning_prevented()
+            extra = ""
+        else:
+            extra = _memory_cyber.sanitize_memory_directive(extra)
+
         existing = state.get("travel_preferences", "") or ""
-        if extra.lower() not in existing.lower():
+        if extra and extra.lower() not in existing.lower():
             updates["travel_preferences"] = (
                 f"{existing}\n- {extra}".strip() if existing else f"- {extra}"
             )

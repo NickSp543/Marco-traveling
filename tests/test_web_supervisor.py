@@ -358,3 +358,56 @@ class TestContextIsolation:
             merged = asyncio.run(WebSupervisor().dispatch(context=_make_trip_context()))
 
         assert merged["web_research_tavily"] == "Paris has lovely cafes near the Seine."
+
+
+class TestConsumptionCircuitBreaker:
+    """Task 1.9 — LLM10: the supervisor halts before unbounded token spend."""
+
+    def test_budget_predicate_threshold(self):
+        from src.agents.web_supervisor import (
+            consumption_budget_exceeded, _MAX_AGENT_ITERATIONS,
+        )
+        assert consumption_budget_exceeded(_MAX_AGENT_ITERATIONS) is True
+        assert consumption_budget_exceeded(_MAX_AGENT_ITERATIONS - 1) is False
+        assert consumption_budget_exceeded(0) is False
+
+    def test_breaker_trips_at_threshold_returns_clean_partial(self):
+        from src.agents.web_supervisor import _MAX_AGENT_ITERATIONS
+        agent = _mock_agent("manager_web_agent", ("web_research_tavily",), {"web_research_tavily": "live"})
+        existing = {"fetch_flights": "cached"}
+        with patch("src.agents.db_supervisor.get_db_agents", return_value=[]), \
+             patch("src.agents.web_supervisor.get_web_agents", return_value=[agent]):
+            merged = asyncio.run(WebSupervisor().dispatch(
+                context=_make_trip_context(),
+                existing_results=existing,
+                iteration_count=_MAX_AGENT_ITERATIONS,
+            ))
+
+        # No agent dispatched — partial (existing) data returned UNPOLLUTED.
+        agent.run.assert_not_awaited()
+        assert merged == {"fetch_flights": "cached"}  # no synthetic notice key
+        assert "web_research_tavily" not in merged
+
+    def test_breaker_does_not_trip_below_threshold(self):
+        from src.agents.web_supervisor import _MAX_AGENT_ITERATIONS
+        agent = _mock_agent("manager_web_agent", ("web_research_tavily",), {"web_research_tavily": "live"})
+        with patch("src.agents.db_supervisor.get_db_agents", return_value=[]), \
+             patch("src.agents.web_supervisor.get_web_agents", return_value=[agent]), \
+             patch("src.agents.cyber_agent.CyberAgent.redact_sensitive_data", new_callable=AsyncMock,
+                   side_effect=lambda text: text):
+            merged = asyncio.run(WebSupervisor().dispatch(
+                context=_make_trip_context(),
+                iteration_count=_MAX_AGENT_ITERATIONS - 1,
+            ))
+
+        agent.run.assert_awaited()
+        assert merged.get("web_research_tavily") == "live"
+
+    def test_default_iteration_count_never_trips(self):
+        agent = _mock_agent("manager_web_agent", ("web_research_tavily",), {"web_research_tavily": "live"})
+        with patch("src.agents.db_supervisor.get_db_agents", return_value=[]), \
+             patch("src.agents.web_supervisor.get_web_agents", return_value=[agent]), \
+             patch("src.agents.cyber_agent.CyberAgent.redact_sensitive_data", new_callable=AsyncMock,
+                   side_effect=lambda text: text):
+            merged = asyncio.run(WebSupervisor().dispatch(context=_make_trip_context()))
+        assert merged.get("web_research_tavily") == "live"

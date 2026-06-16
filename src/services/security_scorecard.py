@@ -48,6 +48,12 @@ _COUNTER_META = {
     "outputs_quarantined": (
         "Compromised outputs quarantined", "LLM01 · LLM05"
     ),
+    "memory_poisoning_prevented": (
+        "Memory-poisoning writes blocked", "AAI006"
+    ),
+    "consumption_circuit_breaks": (
+        "Consumption circuit-breaker trips", "LLM10"
+    ),
 }
 
 
@@ -81,6 +87,12 @@ class SecurityScorecard:
 
     def record_output_quarantined(self, n: int = 1) -> None:
         self._bump("outputs_quarantined", n)
+
+    def record_memory_poisoning_prevented(self, n: int = 1) -> None:
+        self._bump("memory_poisoning_prevented", n)
+
+    def record_consumption_circuit_break(self, n: int = 1) -> None:
+        self._bump("consumption_circuit_breaks", n)
 
     # ── Read API ──────────────────────────────────────────────────────────────
     def snapshot(self) -> Dict[str, int]:
