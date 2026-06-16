@@ -103,6 +103,7 @@ class WebSupervisor:
         context: TripContext,
         existing_results: Optional[Dict[str, str]] = None,
         allowed_tasks: Optional[Set[Any]] = None,
+        already_vetted: bool = False,
     ) -> Dict[str, str]:
         """
         Vets context, dispatches both tiers concurrently, inspects merged results.
@@ -118,41 +119,59 @@ class WebSupervisor:
         4. Inbound URL check (Google Safe Browsing) — replaces malicious links.
         5. Inbound PII redaction (Presidio — fully local, no API key required).
         6. Inbound regex malicious-content scan (always runs).
+
+        Latency optimization (Task 1.3)
+        -------------------------------
+        ``already_vetted=True`` skips Steps 1-2 (outbound Lakera + regex) for the
+        SECOND sub-agent wave / replan: the same context free-text fields were
+        already vetted on the first wave, and the per-field async Lakera call is
+        the dominant outbound cost. Inbound Steps 4-6 ALWAYS run regardless — the
+        new tool outputs from this wave are freshly untrusted and must be
+        inspected. When skipped, the context is passed through unchanged (it was
+        already sanitized on the prior pass).
         """
         logger.info(
-            "WebSupervisor.dispatch. allowed_tasks=%s existing=%s",
+            "WebSupervisor.dispatch. allowed_tasks=%s existing=%s already_vetted=%s",
             sorted(allowed_tasks) if allowed_tasks is not None else None,
             sorted(existing_results or {}),
+            already_vetted,
         )
 
-        # ── Step 1: Outbound async injection check ────────────────────────────
-        for field_name in _OUTBOUND_CONTEXT_FIELDS:
-            value: str = getattr(context, field_name, None) or ""
-            if not value:
-                continue
-            try:
-                flagged = await self._cyber.check_prompt_injection(value)
-            except Exception as exc:
-                logger.error(
-                    "WebSupervisor: injection check threw. field=%s error=%s using=allow",
-                    field_name, exc,
-                )
-                flagged = False
-
-            if flagged:
-                logger.error(
-                    "WebSupervisor: outbound injection detected. field=%s action=block",
-                    field_name,
-                )
-                return {
-                    "security_alert": (
-                        f"Planning blocked: outbound context field '{field_name}' "
-                        "was flagged for prompt injection. Please revise your request."
+        if already_vetted:
+            # Outbound (Steps 1-2) already enforced on the first wave; the
+            # context delta carries no new un-vetted free-text fields. Skip the
+            # expensive per-field Lakera round-trips and reuse the context as-is.
+            logger.info("WebSupervisor: outbound checks skipped (already_vetted).")
+            vetted_context = context
+        else:
+            # ── Step 1: Outbound async injection check ────────────────────────
+            for field_name in _OUTBOUND_CONTEXT_FIELDS:
+                value: str = getattr(context, field_name, None) or ""
+                if not value:
+                    continue
+                try:
+                    flagged = await self._cyber.check_prompt_injection(value)
+                except Exception as exc:
+                    logger.error(
+                        "WebSupervisor: injection check threw. field=%s error=%s using=allow",
+                        field_name, exc,
                     )
-                }
+                    flagged = False
 
-        # ── Step 2: Outbound regex sanitization (sync, always runs) ──────────
-        vetted_context = self._sanitize_context(context)
+                if flagged:
+                    logger.error(
+                        "WebSupervisor: outbound injection detected. field=%s action=block",
+                        field_name,
+                    )
+                    return {
+                        "security_alert": (
+                            f"Planning blocked: outbound context field '{field_name}' "
+                            "was flagged for prompt injection. Please revise your request."
+                        )
+                    }
+
+            # ── Step 2: Outbound regex sanitization (sync, always runs) ──────
+            vetted_context = self._sanitize_context(context)
 
         # ── Step 3: Concurrent dual dispatch ─────────────────────────────────
         # Both tiers receive the same allowed_tasks and existing_results.

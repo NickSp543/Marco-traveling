@@ -256,10 +256,15 @@ async def _run_master_planner_async(state: AgentState) -> dict:
     combined_existing_results = {**existing_task_results, **initial_task_results}
     logger.info("Planner reusable results after first wave=%s", list(combined_existing_results.keys()))
 
+    # Second wave: the user-controlled free-text fields were already vetted on
+    # the first wave above; only enrichment-derived (SLM) fills differ. Skip the
+    # redundant outbound Lakera/regex pass (Task 1.3) — inbound checks still run
+    # on these new tool outputs inside WebSupervisor.dispatch().
     task_results = await run_sub_agents_async(
         context=merged_context,
         existing_results=combined_existing_results,
         allowed_tasks=allowed_tasks,
+        already_vetted=True,
     )
 
     updates = _build_preference_state_updates(state, enrichment_result.preference_updates)
@@ -391,6 +396,7 @@ async def run_sub_agents_async(
     context: TripContext,
     existing_results: Optional[Dict[str, str]] = None,
     allowed_tasks: Optional[Set[str]] = None,
+    already_vetted: bool = False,
 ) -> Dict[str, str]:
     """
     Delegates to WebSupervisor, which coordinates both tiers:
@@ -398,11 +404,17 @@ async def run_sub_agents_async(
       - WebSupervisor → Tier 2 web agents (TransportWebAgent, StayWebAgent,
                         ExperienceWebAgent, ManagerWebAgent)
     CyberAgent Zero-Trust steps 1-2 (outbound) and 4-6 (inbound) wrap both tiers.
+
+    ``already_vetted=True`` lets the second sub-agent wave skip the outbound
+    Lakera + regex checks (Task 1.3): the same context fields were vetted on the
+    first wave, so re-running the per-field async injection probe is pure
+    redundant latency. Inbound steps (4-6) still run on the new tool outputs.
     """
     return await _web_supervisor.dispatch(
         context=context,
         existing_results=existing_results,
         allowed_tasks=allowed_tasks,
+        already_vetted=already_vetted,
     )
 
 

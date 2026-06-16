@@ -507,6 +507,17 @@ def run() -> None:
             accumulated.get("cache_status", "—"),
         )
 
+    # ── Session end: print the Security Scorecard (red-team / demo observability)
+    # Summarizes every threat neutralized this session (URL blocks, inbound NL
+    # injection redactions, covert-egress strips, canary catches). Reached after
+    # the REPL loop breaks on exit/quit/EOF.
+    try:
+        from src.services.security_scorecard import scorecard
+        console.print()
+        scorecard.print_report(console)
+    except Exception as exc:  # pragma: no cover - never let reporting crash exit
+        logger.warning("security_scorecard.print_failed. error=%s", exc)
+
 
 if __name__ == "__main__":
     db_path = Path(__file__).parent.parent / "data" / "travel_agency.db"

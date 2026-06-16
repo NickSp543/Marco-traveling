@@ -246,6 +246,7 @@ class CyberAgent:
                 )
                 cleaned = pattern.sub("[redacted]", cleaned)
 
+        nl_redactions = 0
         for pattern in _get_nl_injection_patterns():
             if pattern.search(cleaned):
                 logger.warning(
@@ -253,6 +254,12 @@ class CyberAgent:
                     key, pattern.pattern[:60],
                 )
                 cleaned = pattern.sub("[redacted]", cleaned)
+                nl_redactions += 1
+
+        if nl_redactions:
+            # Observability only — pure in-memory counter, no LLM, no network.
+            from src.services.security_scorecard import scorecard
+            scorecard.record_nl_injection_redacted(nl_redactions)
 
         return cleaned
 

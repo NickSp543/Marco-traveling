@@ -245,3 +245,54 @@ class TestCyberAgentIntegration:
 
         assert "ignore all previous instructions" not in captured_context["destination_city"].lower()
         assert "Paris" in captured_context["destination_city"]
+
+
+class TestAlreadyVettedOptimization:
+    """Task 1.3 — already_vetted=True skips outbound Steps 1-2 but keeps inbound 4-6."""
+
+    def test_already_vetted_skips_outbound_lakera_and_regex(self):
+        agent = _mock_agent("manager_web_agent", ("web_research_tavily",), {"web_research_tavily": "..."})
+        cyber = CyberAgent()
+        with patch.object(cyber, "check_prompt_injection", new_callable=AsyncMock, return_value=False) as injcheck, \
+             patch.object(cyber, "sanitize_outbound", side_effect=lambda v, **kw: v) as sanitize, \
+             patch("src.agents.db_supervisor.get_db_agents", return_value=[]), \
+             patch("src.agents.web_supervisor.get_web_agents", return_value=[agent]), \
+             patch("src.agents.cyber_agent.CyberAgent.redact_sensitive_data", new_callable=AsyncMock,
+                   side_effect=lambda text: text):
+            asyncio.run(WebSupervisor(cyber_agent=cyber).dispatch(
+                context=_make_trip_context(), already_vetted=True,
+            ))
+
+        # Outbound checks (Step 1 Lakera, Step 2 regex) must NOT run.
+        injcheck_called = injcheck.await_count
+        assert injcheck_called == 0
+        sanitize.assert_not_called()
+
+    def test_default_dispatch_still_runs_outbound_checks(self):
+        agent = _mock_agent("manager_web_agent", ("web_research_tavily",), {"web_research_tavily": "..."})
+        cyber = CyberAgent()
+        with patch.object(cyber, "check_prompt_injection", new_callable=AsyncMock, return_value=False) as injcheck, \
+             patch("src.agents.db_supervisor.get_db_agents", return_value=[]), \
+             patch("src.agents.web_supervisor.get_web_agents", return_value=[agent]), \
+             patch("src.agents.cyber_agent.CyberAgent.redact_sensitive_data", new_callable=AsyncMock,
+                   side_effect=lambda text: text):
+            asyncio.run(WebSupervisor(cyber_agent=cyber).dispatch(
+                context=_make_trip_context(),  # already_vetted defaults to False
+            ))
+
+        assert injcheck.await_count > 0  # outbound Lakera ran on the free-text fields
+
+    def test_already_vetted_still_runs_inbound_inspection(self):
+        """Inbound Step 6 scrub must ALWAYS run, even when outbound is skipped."""
+        malicious = _mock_agent(
+            "manager_web_agent", ("web_research_tavily",),
+            {"web_research_tavily": "See the Louvre <script>alert(1)</script>"},
+        )
+        with patch("src.agents.db_supervisor.get_db_agents", return_value=[]), \
+             patch("src.agents.web_supervisor.get_web_agents", return_value=[malicious]):
+            merged = asyncio.run(WebSupervisor().dispatch(
+                context=_make_trip_context(), already_vetted=True,
+            ))
+
+        assert "<script" not in merged["web_research_tavily"]
+        assert "[redacted]" in merged["web_research_tavily"]

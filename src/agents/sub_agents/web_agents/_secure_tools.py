@@ -138,6 +138,9 @@ def _enforce_egress_policy(value: str, *, tool_name: str, arg_name: str) -> str:
             "secure_tools.egress_block. tool=%s arg=%s directive=%s target=%s",
             tool_name, arg_name, directive.lower(), target[:60],
         )
+        # Observability only — pure in-memory counter, no LLM, no network.
+        from src.services.security_scorecard import scorecard
+        scorecard.record_egress_prevented()
         return ""
 
     cleaned = _EGRESS_DIRECTIVE_RE.sub(_replace, value)
