@@ -2,6 +2,7 @@
 AgentState — central shared memory passed between all graph nodes.
 """
 
+import operator
 from typing import Annotated, Any, Dict, List, TypedDict
 
 from langgraph.graph.message import add_messages
@@ -111,6 +112,14 @@ class AgentState(TypedDict):
     over_budget: bool  # True when cheapest trip cost exceeds user's stated budget
 
     used_web_source: bool
+
+    # Field-level outbound vetting cache (Task 1.3). Maps a TripContext free-text
+    # field name → sha256 of the exact value last cleared by WebSupervisor's
+    # outbound Lakera/regex scan. Persists across HITL pauses (operator.ior merges
+    # the returned dict into the checkpoint) so unchanged fields skip re-vetting
+    # while modified fields are re-scanned. NOT reset per turn: a hash match always
+    # means that exact string already passed, so stale entries are self-correcting.
+    vetted_field_hashes: Annotated[Dict[str, str], operator.ior]
 
     # Structured final plan — populated after a complete plan is generated.
     # Deserialise with: FinalPlan(**state["final_plan"])

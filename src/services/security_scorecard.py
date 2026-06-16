@@ -19,6 +19,7 @@ Counters
   inbound_nl_injections_redacted  — NL instruction-override scrubbed (CyberAgent)
   covert_egress_prevented         — site:/inurl:/source: directive stripped (secure_tools)
   prompt_leaks_prevented          — canary token surfaced in agent output (_canary)
+  outputs_quarantined             — whole sub-agent output dropped as compromised (WebSupervisor)
 """
 
 from __future__ import annotations
@@ -43,6 +44,9 @@ _COUNTER_META = {
     ),
     "prompt_leaks_prevented": (
         "Prompt-leak (canary) catches", "LLM07"
+    ),
+    "outputs_quarantined": (
+        "Compromised outputs quarantined", "LLM01 · LLM05"
     ),
 }
 
@@ -74,6 +78,9 @@ class SecurityScorecard:
 
     def record_prompt_leak_prevented(self, n: int = 1) -> None:
         self._bump("prompt_leaks_prevented", n)
+
+    def record_output_quarantined(self, n: int = 1) -> None:
+        self._bump("outputs_quarantined", n)
 
     # ── Read API ──────────────────────────────────────────────────────────────
     def snapshot(self) -> Dict[str, int]:

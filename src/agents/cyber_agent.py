@@ -223,21 +223,29 @@ class CyberAgent:
 
     # ── Inbound: malicious-content inspection ────────────────────────────────
 
-    def scrub_inbound_text(self, value: str, *, key: str = "value") -> str:
+    def scrub_inbound_text(self, value: str, *, key: str = "value") -> Tuple[str, bool]:
         """
         Redacts both code/markup/command-injection signatures AND natural-language
         prompt-injection instructions from a single inbound string.
 
-        Code patterns (existing) catch <script>, eval(), DROP TABLE, etc.
-        NL patterns (new) catch "ignore previous instructions", "system prompt:",
-        instruction-override phrasing that indirect injection smuggles in plain
-        English. Matches are replaced with [redacted] in place — legitimate travel
-        prose is preserved (redact-the-match, never drop-the-field).
+        Returns ``(cleaned_text, high_severity)`` where ``high_severity`` is True
+        when ANY code-injection or NL-injection pattern matched. Callers that only
+        want the scrubbed text can ignore the flag (or call ``inspect_inbound``);
+        the perimeter (``WebSupervisor`` Step 6) uses the flag to decide whether to
+        *quarantine the entire output* rather than merely redact the matched span —
+        closing the cascading-hallucination window (Task 1.7), where attacker prose
+        surrounding a redacted token still bleeds into the merged context / Notes LLM.
+
+        Code patterns catch <script>, eval(), DROP TABLE, etc. NL patterns catch
+        "ignore previous instructions", "system prompt:", and the instruction-override
+        family. Matches are replaced with [redacted] in place — legitimate travel
+        prose is preserved (redact-the-match for the in-loop path).
         """
         if not isinstance(value, str) or not value:
-            return value
+            return value, False
 
         cleaned = value
+        code_matched = False
         for pattern in _get_malicious_content_patterns():
             if pattern.search(cleaned):
                 logger.warning(
@@ -245,6 +253,7 @@ class CyberAgent:
                     key, pattern.pattern[:60],
                 )
                 cleaned = pattern.sub("[redacted]", cleaned)
+                code_matched = True
 
         nl_redactions = 0
         for pattern in _get_nl_injection_patterns():
@@ -261,13 +270,19 @@ class CyberAgent:
             from src.services.security_scorecard import scorecard
             scorecard.record_nl_injection_redacted(nl_redactions)
 
-        return cleaned
+        high_severity = code_matched or nl_redactions > 0
+        return cleaned, high_severity
 
     def inspect_inbound(self, raw_results: Dict[str, str]) -> Dict[str, str]:
         """
         Scans each raw web-tool result string for malicious-content AND
         natural-language injection signatures. Matches are redacted in place and
         logged; clean strings pass through untouched.
+
+        Backward-compatible redact-in-place view: returns only the scrubbed text
+        per key and discards the per-key high-severity flag. The perimeter
+        (``WebSupervisor``) calls ``scrub_inbound_text`` directly so it can act on
+        the flag (quarantine-and-substitute) — see Task 1.7.
         """
         inspected: Dict[str, str] = {}
 
@@ -275,7 +290,8 @@ class CyberAgent:
             if not isinstance(value, str) or not value:
                 inspected[key] = value
                 continue
-            inspected[key] = self.scrub_inbound_text(value, key=key)
+            cleaned, _flagged = self.scrub_inbound_text(value, key=key)
+            inspected[key] = cleaned
 
         return inspected
 
