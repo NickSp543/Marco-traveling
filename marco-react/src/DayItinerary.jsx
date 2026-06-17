@@ -13,6 +13,7 @@ const TYPE_META = {
   checkin:  { emoji: '🏨', color: '#f59e0b', place: true },
   checkout: { emoji: '🛄', color: '#f59e0b', place: true },
   activity: { emoji: '🎯', color: '#10b981', place: true },
+  event:    { emoji: '🎫', color: '#ec4899', place: true },   // live events (Ticketmaster/DB)
   meal:     { emoji: '🍽️', color: '#ef4444', place: false },
   free:     { emoji: '🌿', color: '#8b5cf6', place: false },
 };

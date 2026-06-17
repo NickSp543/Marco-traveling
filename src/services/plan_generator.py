@@ -155,7 +155,7 @@ async def generate_final_plan(
 
     # Day-by-day timeline schedule (deterministic) — powers the interactive UI.
     from src.services.itinerary import build_itinerary
-    restaurant_names, event_names = _select_restaurants_and_events(db_results)
+    restaurant_names, event_names = _select_restaurants_and_events(task_results)
     itinerary = build_itinerary(
         context=context,
         task_results=task_results,
@@ -211,25 +211,54 @@ def _select_hotel_and_attractions(db_results: Dict[str, str]) -> Tuple[str, List
     return hotel_name, attractions
 
 
-def _select_restaurants_and_events(db_results: Dict[str, str]) -> Tuple[List[str], List[str]]:
-    """Pull restaurant + event names to flesh out the day-by-day timeline (Task 2.5/UI)."""
+def _select_restaurants_and_events(task_results: Dict[str, str]) -> Tuple[List[str], List[str]]:
+    """
+    Pull restaurant + event names to flesh out the day-by-day timeline.
+
+    Events come from BOTH the structured DB feed (events_finder) AND the live web
+    feed (fetch_live_events, Ticketmaster) — the live events are clean named items
+    ("Classical Symphony at Sainte-Chapelle"), so they belong in the schedule, not
+    just the read-only web section. Free-text Tavily research is intentionally NOT
+    scheduled here — it is prose (and sometimes mislocated), so turning it into
+    timed stops would need an LLM extraction step.
+    """
     restaurants: List[str] = []
     try:
-        rows = json.loads(db_results.get(PlannerTaskType.FETCH_RESTAURANTS.value, "") or "[]")
+        rows = json.loads(task_results.get(PlannerTaskType.FETCH_RESTAURANTS.value, "") or "[]")
         if isinstance(rows, list):
             restaurants = [r.get("name", "").strip() for r in rows if r.get("name")]
     except (json.JSONDecodeError, TypeError):
         pass
 
     events: List[str] = []
+    # Structured DB events.
     try:
-        rows = json.loads(db_results.get(PlannerTaskType.EVENTS_FINDER.value, "") or "[]")
+        rows = json.loads(task_results.get(PlannerTaskType.EVENTS_FINDER.value, "") or "[]")
         if isinstance(rows, list):
             events = [e.get("name", "").strip() for e in rows if e.get("name")]
     except (json.JSONDecodeError, TypeError):
         pass
+    # Live web events (Ticketmaster) — line format: "- Name | from €45".
+    raw_live = task_results.get(PlannerTaskType.FETCH_LIVE_EVENTS.value, "") or ""
+    if raw_live and not raw_live.startswith("Search Engine"):
+        for line in raw_live.splitlines():
+            text = line.strip().lstrip("-•").strip()
+            if not text or text.lower().startswith(("source:", "http")):
+                continue
+            name = text.split("|", 1)[0].strip()   # drop the "| from €45" tail
+            if 3 < len(name) < 80:
+                events.append(name)
 
-    return restaurants, events
+    # De-duplicate (case-insensitive) while preserving order.
+    seen: set = set()
+    deduped_events: List[str] = []
+    for e in events:
+        k = e.lower()
+        if k not in seen:
+            seen.add(k)
+            deduped_events.append(e)
+
+    return restaurants, deduped_events
 
 
 async def generate_notes_section(
