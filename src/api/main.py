@@ -35,7 +35,8 @@ async def _init_db():
     if not db_path.exists() or db_path.stat().st_size < 1000:
         _log.info("Database missing or empty — running db_init...")
         try:
-            from src.utils import db_init  # noqa: F401 — side-effects initialize DB
+            from src.utils.db_init import create_travel_db
+            create_travel_db()
             _log.info("Database initialized at %s", db_path)
         except Exception as _e:
             _log.error("db_init failed: %s", _e)
