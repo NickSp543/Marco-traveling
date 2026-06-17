@@ -472,3 +472,50 @@ graph TD
 | `consumption_circuit_breaks` | `planner._run_master_planner_async` (breaker tripped) | LLM10 |
 
 > **Out-of-band breaker signalling.** The breaker NEVER injects a synthetic key into `planner_task_results`. It returns the partial results dict unchanged and signals the trip via `AgentState.circuit_breaker_tripped` (bool) + the scorecard counter. `consumption_budget_exceeded()` is the single source of truth for the threshold, shared by `WebSupervisor.dispatch` (halt) and the planner (record + flag).
+
+---
+
+## 7. Epic 2 — Live Search, Maps & Deterministic Plan-Enrichment Hooks (Tasks 2.2–2.6)
+
+*Epic 2 adds **no new graph nodes** — the topology stays at 12 nodes. Two things change: (1) the **search engine** behind every web tool is now the unified `_web_search()` (Serper.dev primary → Tavily fallback), and (2) after `WebSupervisor` returns the vetted merged results, `master_planner` runs a **deterministic, no-LLM enrichment pipeline** (`plan_generator` / `plan_enricher` + the new `services/`) that builds map URLs, point-to-point connections, booking links, and the day-by-day itinerary. The time-conflict critic (Task 2.4) reads the live-flight result inside the existing `critic` node.*
+
+```mermaid
+graph TD
+    classDef plannerNode fill:#F0F4F8,stroke:#4A6B82,stroke-width:2px,font-weight:bold
+    classDef secNode     fill:#FCE4EC,stroke:#E91E63,stroke-width:2px
+    classDef detNode     fill:#E8F5E9,stroke:#4CAF50,stroke-width:2px
+    classDef searchNode  fill:#FFF3E0,stroke:#FB8C00,stroke-width:2px
+    classDef criticNode  fill:#EDE7F6,stroke:#7B1FA2,stroke-width:2px
+
+    WS["WebSupervisor.dispatch()\n6-step Zero-Trust → vetted merged results\n(includes fetch_live_flights, geocode_place coords)"]:::secNode
+
+    SEARCH["Unified _web_search() (Task 2.2)\nSerper.dev /search + /places  →  Tavily fallback  →  static\negress-pinned in _TOOL_NETWORK_POLICY"]:::searchNode
+
+    GEN(["master_planner → generate_final_plan()\nTuple[str, FinalPlan] (only LLM service)"]):::plannerNode
+
+    subgraph DET ["Deterministic enrichment — no LLM, no network*"]
+        MAP["build_map_url() (Task 2.3)\nplace-level coords → map URLs\n(*geocode_place uses Serper)"]:::detNode
+        ROUTE["routing.build_connections() (Task 2.5)\nGoogle Maps transit deep links +\nhaversine ETA from verified coords only"]:::detNode
+        BOOK["booking_links (Task 2.6)\nGoogle Flights / Booking.com / GetYourGuide\npure URL builders"]:::detNode
+        ITIN["itinerary.build_itinerary()\nper-day timed schedule → FinalPlan.itinerary\n(titles match map pins for UI sync)"]:::detNode
+    end
+
+    CRITIC{"critic node\nbudget gate (hard) +\ntime-conflict 2.4 (advisory)"}:::criticNode
+    OUT(["FinalPlan → AgentState\n→ Rich CLI  AND  FastAPI SSE → React UI\n(map pins + timeline)"]):::plannerNode
+
+    WS --> GEN
+    WS -. "web tools call" .-> SEARCH
+    GEN --> MAP --> ROUTE --> BOOK --> ITIN --> CRITIC
+    CRITIC -- "passed (budget)" --> OUT
+```
+
+**Hook summary**
+
+| Epic 2 capability | Where it runs | Graph impact |
+|---|---|---|
+| Serper.dev primary search / places geocoding (2.2–2.3) | `web_api_tools._web_search`, `geocode_place`, `build_map_url` | none — same tools, new engine; egress-pinned (invariant #33) |
+| Point-to-point transit routing (2.5) | `services/routing.py` in `generate_final_plan` enrichment | none — deterministic post-dispatch step |
+| Booking deep-links (2.6) | `services/booking_links.py` enrichment | none — pure URL builders |
+| Time-conflict critic (2.4) | `critic._detect_time_conflicts` inside the existing `critic` node | none — advisory; never flips `passed` (no extra replan edge) |
+| Day-by-day itinerary | `services/itinerary.py` → `FinalPlan.itinerary` | none — consumed by the React timeline |
+| Full-stack delivery | `src/api/main.py` (SSE) + `marco-react/` | the graph is unchanged; the API streams the **same** node events the CLI prints |

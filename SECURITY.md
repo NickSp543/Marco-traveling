@@ -59,8 +59,8 @@ On every tool invocation:
 
 1. **Argument allow-list + length cap (`_ARG_POLICY`).** Per-tool max length; free-text Tavily `query` capped at 300 chars. Closes the tool-argument covert channel (a poisoned earlier result steering the next call's args — LLM06).
 2. **Egress domain allow-list (`_APPROVED_DOMAINS` + Task 1.6 `_TOOL_NETWORK_POLICY`).** `site:`/`inurl:`/`source:` directives are stripped (redact-the-match) unless the target is in the tool's policy:
-   - **Research tools** (`tavily_*`, `web_research_tavily`) → the global `_APPROVED_DOMAINS` (skyscanner, booking, wikipedia, …) **plus** official TLD suffixes (`.gov`, `.edu`, `.int`) for visa sources.
-   - **Single-purpose API tools** (`geocode_location`, `live_currency_conversion`, `fetch_country_metadata`, `fetch_live_events`, `fetch_local_breweries`) → **pinned** to their own provider host(s) only — **least privilege**: a geocoder cannot reach Skyscanner *or* a `.gov` host. → `scorecard.covert_egress_prevented`.
+   - **Research tools** (`tavily_*`, `web_research_tavily`, and `web_search`) → the global `_APPROVED_DOMAINS` (skyscanner, booking, wikipedia, **`google.serper.dev`**, …) **plus** official TLD suffixes (`.gov`, `.edu`, `.int`) for visa sources. The **Epic 2** Serper.dev search/places hosts are part of this allow-list, so promoting Serper to the primary engine did **not** widen the egress surface.
+   - **Single-purpose API tools** (`geocode_location`, `geocode_place`, `live_currency_conversion`, `fetch_country_metadata`, `fetch_live_events`, `fetch_local_breweries`) → **pinned** to their own provider host(s) only — **least privilege**: e.g. `geocode_place` is confined to `google.serper.dev` / `opencagedata.com` / `openstreetmap.org`, and a geocoder still cannot reach Skyscanner *or* a `.gov` host. → `scorecard.covert_egress_prevented`.
 3. **Output injection-scrub** (`scrub_inbound_text`) runs **before** the result re-enters the LLM context.
 4. **`<<UNTRUSTED_DATA>>` delimiters** wrap free-text (Tavily) outputs; JSON-producing tools (geocode/currency/metadata) are deliberately **excluded** so downstream parsers keep working.
 
@@ -131,6 +131,7 @@ At CLI exit (`main.py`, after the REPL loop) `scorecard.print_report(console)` r
 
 | Library / technique | Role | Failure mode |
 |---|---|---|
+| **Serper.dev** (`SERPER_API_KEY`) | Epic 2 primary web search + place geocoding (`google.serper.dev`) | Optional — falls back to Tavily, then static data; egress-pinned in `_TOOL_NETWORK_POLICY` |
 | **Lakera Guard v2** (`LAKERA_API_KEY`) | Outbound prompt-injection detection (`/v2/guard`) | Optional — compiled-regex fallback on timeout/absence |
 | **Google Safe Browsing v4** (`GOOGLE_SAFE_BROWSING_KEY`) | Inbound malicious-URL scan | Fail-open by default; fail-closed under `SECURITY_STRICT_MODE` |
 | **Microsoft Presidio** + spaCy (`en_core_web_sm/md/lg`) | Local PII redaction (credentials only) | Passthrough if model absent — never crashes |
@@ -141,3 +142,16 @@ At CLI exit (`main.py`, after the REPL loop) `scorecard.print_report(console)` r
 | **`asyncio` / `asyncio.gather`** | Parallel sub-agent waves + researcher fan-out | per-agent exceptions isolated (`return_exceptions=True`) |
 
 > **Design guarantee:** none of the inline guards depend on a network call or an LLM. Optional external AI security services strengthen detection when configured, but their absence or latency degrades **detection quality**, never **availability** — the regex core always runs.
+
+---
+
+## 9. Epic 2 Surface — Live Search, Maps & the Web UI
+
+Epic 2 added live-data and full-stack delivery on top of the security core **without weakening any ring**:
+
+- **Serper.dev (Task 2.2–2.3).** Promoting Serper to the primary search/geocoding engine adds **no new egress surface**: its hosts (`google.serper.dev`, `serper.dev`) are in `_APPROVED_DOMAINS`, and `geocode_place` is pinned to Serper + the geocoding providers only (Section 3). The unified `_web_search()` keeps the same `secure_tool` wrapping and `<<UNTRUSTED_DATA>>` delimiters as before; an absent/failed Serper call degrades to Tavily, then to static data — never to an unbounded fetch.
+- **Routing & booking links (Tasks 2.5–2.6).** `services/routing.py` and `services/booking_links.py` are **pure, deterministic, network-free** URL builders that never raise and emit only plain `https` deep links — which pass through `output_sanitizer.sanitize_for_web` untouched (only images / `javascript:` / `data:` URIs are defused). They add **no** LLM and **no** new outbound host to the security path.
+- **Time-conflict critic (Task 2.4)** and the **itinerary builder** are deterministic, no-LLM, in-process logic — no new attack surface.
+- **The web UI is where the perimeter matters most.** The FastAPI server (`src/api/main.py`) is the surface to enable `output_sanitizer` at the response boundary and set `SECURITY_STRICT_MODE=true` (fail-closed URL handling) for internet-facing deployments. The CLI remains fail-open by design. HITL resume over HTTP uses LangGraph `Command`/`GraphInterrupt` against the **same** `SqliteSaver` checkpoint, so the validator's HITL injection-scan reorder (invariant #24) and the `hitl_feedback` sanitizer (invariant #25) protect the web path identically to the CLI.
+
+The Security Scorecard, circuit breaker, field-hash vetting cache, memory sanitization, and Context Isolation are all **unchanged** by Epic 2 — every new capability sits behind the existing rings.

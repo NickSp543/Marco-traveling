@@ -109,6 +109,28 @@ graph TD
 **Key properties**
 
 - **Parallelism:** within each wave, every tool the model requests runs concurrently via `asyncio.gather` — independent lookups (flights + hotels + visa) no longer serialize. The system prompt's *parallel directive* nudges the model to batch independent tool calls into one wave.
-- **In-loop hardening:** all tools are `secure_tool`-wrapped (arg cap, `_TOOL_NETWORK_POLICY` egress allow-list, output injection-scrub, `<<UNTRUSTED_DATA>>` delimiters). The async-native `web_search` tool exposes a `coroutine` (off-loads the blocking Tavily call via `asyncio.to_thread`) so it never blocks the event loop during fan-out.
+- **In-loop hardening:** all tools are `secure_tool`-wrapped (arg cap, `_TOOL_NETWORK_POLICY` egress allow-list, output injection-scrub, `<<UNTRUSTED_DATA>>` delimiters). The async-native `web_search` tool exposes a `coroutine` and routes through the **unified `_web_search()`** (Epic 2 Task 2.2 — **Serper.dev** primary, **Tavily** fallback); the blocking HTTP call is off-loaded via `asyncio.to_thread`, so it never blocks the event loop during fan-out. The Serper search/places hosts are pinned in `_TOOL_NETWORK_POLICY`, so the egress allow-list still applies to the new engine.
 - **Isolation:** the worker-thread bridge (`_run_async_safely`) runs the async core in a dedicated event loop per turn (two short-lived calls: the injection probe, then the research core) — required because the LangGraph node is dispatched synchronously via `graph.stream`.
 - **Canary + outbound scrub:** a per-run canary token catches system-prompt leakage (drop → `prompt_leaks_prevented++`); the final answer is PII-redacted and URL-scanned by the researcher's own `CyberAgent` before return.
+
+---
+
+## Plan-Enrichment Sub-Flow — Concurrent Geocoding Fan-Out (Epic 2, Task 2.5)
+
+*The other place Marco fans out concurrently is the **deterministic** plan-enrichment that runs inside `master_planner` after `WebSupervisor` returns the vetted results. It uses `asyncio.gather` the same way the agent waves do — but with **no LLM and no ReAct loop**: it is pure I/O parallelism over the Serper geocoder.*
+
+`services/routing.build_connections()` builds hotel → attraction "how do I get there" links. To attach a real distance/time estimate it must geocode the hotel **and** every attraction (capped at `_MAX_ATTRACTIONS = 3`) to verified place-level coordinates. Rather than serialize those lookups, it issues them in one wave:
+
+```python
+coord_results = await asyncio.gather(
+    _geocode_coords(hotel_name, city),
+    *[_geocode_coords(n, city) for n in names],
+    return_exceptions=True,          # one failed geocode never sinks the batch
+)
+```
+
+**Key properties**
+
+- **Parallel, fail-safe I/O:** all `geocode_place` (Serper `/places`) calls run concurrently; `return_exceptions=True` isolates per-place failures, exactly like the agent-wave pattern. A failed or city-level-only geocode simply omits the *estimate* — the Google Maps transit deep link is always emitted.
+- **Honesty gate (invariant #35):** an ETA is computed **only** when both endpoints return `status == "verified_live"` with non-zero, distinct coordinates — never from a city-level fallback (which would collapse to ~0 km).
+- **Feeds the timeline:** `services/itinerary.build_itinerary()` consumes these connections (transit hints) plus the live flight arrival time to produce `FinalPlan.itinerary`, whose item `title`s match the map pins so the React timeline can sync a day's stops to the Leaflet map by name.
