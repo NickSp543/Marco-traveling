@@ -286,7 +286,7 @@ export default function App() {
       }
       
       setKpi({ cacheStatus: vals.cache_status || 'Cache Miss', cacheTtl: vals.cache_ttl || 'Live Feed' });
-      const cd = vals.critic_results || vals.critique_result || null;
+      const cd = vals.critique_result || null;
       setCriticData(cd?.score != null ? cd : null);
       
       const isGraphPaused = vals._next.length > 0;
@@ -421,7 +421,7 @@ export default function App() {
 
   const handleSend = e => {
     if (e) e.preventDefault();
-    if (!prompt.trim() || nodeState.isLoading) return;
+    if (!prompt.trim() || nodeState.isLoading || graphPaused) return;
     executeChat(prompt.trim());
   };
 
@@ -840,8 +840,8 @@ export default function App() {
             <div style={{ padding: '16px 24px', borderTop: `1px solid ${t.border}`, background: t.surfaceHi }}>
               <form onSubmit={handleSend}>
                 <div className="input-wrap" style={{ borderRadius: '24px', padding: '8px 12px 8px 18px' }}>
-                  <input className="input-field" type="text" value={prompt} onChange={e => setPrompt(e.target.value)} disabled={nodeState.isLoading} placeholder="Describe your dream destination..." />
-                  <button type="submit" className="btn btn-primary" disabled={nodeState.isLoading || !prompt.trim()} style={{ padding:'10px', borderRadius: '50%' }}>
+                  <input className="input-field" type="text" value={prompt} onChange={e => setPrompt(e.target.value)} disabled={nodeState.isLoading || graphPaused} placeholder={graphPaused ? "Review the plan above before continuing…" : "Describe your dream destination..."} />
+                  <button type="submit" className="btn btn-primary" disabled={nodeState.isLoading || graphPaused || !prompt.trim()} style={{ padding:'10px', borderRadius: '50%' }}>
                     {nodeState.isLoading ? <Spinner /> : <Icons.Send size={18} />}
                   </button>
                 </div>

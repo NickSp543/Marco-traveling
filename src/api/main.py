@@ -239,10 +239,11 @@ def resume_session(session_id: str, request: ResumeRequest):
         travel_graph.invoke(Command(resume=resume_value), config=config)
         state = travel_graph.get_state(config)
         reply = _last_ai_content(state) or "Plan updated."
-        
-        logger.info(f"RESUME_SESSION: Graph returned, cache_status={state.values.get('cache_status')}, next={list(state.next) if state.next else []}")
-        
-        return {"status": "success", "reply": reply}
+        is_hitl = bool(state and list(state.next))
+
+        logger.info(f"RESUME_SESSION: Graph returned, cache_status={state.values.get('cache_status')}, next={list(state.next) if state.next else []}, hitl={is_hitl}")
+
+        return {"status": "success", "reply": reply, "hitl": is_hitl}
 
     except GraphInterrupt:
         state = travel_graph.get_state(config)

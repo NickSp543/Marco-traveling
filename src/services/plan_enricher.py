@@ -26,17 +26,31 @@ async def fill_missing_with_web(
     and stores the result under the same task key so the final plan can surface it.
 
     Runs all fallback queries concurrently. Failures are logged and silently skipped.
+    Also backfills geocode_location (needed for the map) if it is missing.
     """
     from src.tools.web_api_tools import web_research_tavily
 
     city = context.destination_city or ""
     origin = context.origin_airport or ""
 
+    updated = dict(task_results)
+
     def _is_empty(key: str) -> bool:
-        val = task_results.get(key, "")
+        val = updated.get(key, "")
         if not val:
             return True
         return val.strip().lower().startswith("no ")
+
+    # ── Geocode fallback: always ensure coordinates exist for the map ─────────
+    if _is_empty(PlannerTaskType.GEOCODE_LOCATION.value) and city:
+        from src.tools.web_api_tools import geocode_location
+        try:
+            geo_result = await geocode_location.ainvoke({"city": city})
+            if geo_result:
+                updated[PlannerTaskType.GEOCODE_LOCATION.value] = geo_result
+                logger.info("Geocode fallback stored for city=%s", city)
+        except Exception as exc:
+            logger.warning("Geocode fallback failed for city=%s: %s", city, exc)
 
     queries: Dict[str, str] = {}
 
@@ -58,7 +72,7 @@ async def fill_missing_with_web(
         )
 
     if not queries:
-        return task_results
+        return updated
 
     logger.info("Web fallback triggered for missing DB keys: %s", list(queries.keys()))
 
@@ -71,7 +85,6 @@ async def fill_missing_with_web(
             return key, ""
 
     pairs = await asyncio.gather(*[_fetch(k, q) for k, q in queries.items()])
-    updated = dict(task_results)
     for key, result in pairs:
         if result and not result.startswith("Search Engine"):
             updated[key] = f"[Web source] {result}"
