@@ -57,6 +57,7 @@ _ARG_POLICY: Dict[str, Dict[str, int]] = {
     "tavily_general_research": {"query": 300},
     "web_research_tavily":     {"query": 300},
     "geocode_location":        {"city": 40},
+    "geocode_place":           {"name": 80, "city": 40},
     "fetch_live_events":       {"city": 40},
     "fetch_local_breweries":   {"city": 40},
 }
@@ -83,6 +84,8 @@ _APPROVED_DOMAINS = (
     # Reference / authoritative
     "wikipedia.org", "wikivoyage.org", "timeanddate.com", "xe.com",
     "numbeo.com", "openstreetmap.org",
+    # Search engine APIs (Serper.dev)
+    "google.serper.dev", "serper.dev",
 )
 
 # Whole-TLD allow-list: official government, educational and inter-governmental
@@ -104,13 +107,14 @@ _APPROVED_TLD_SUFFIXES = (".gov", ".gov.uk", ".edu", ".int", ".go.jp", ".gob.es"
 # suffixes (.gov/.edu/...) for visa pages; the pinned single-purpose buckets do
 # NOT — least privilege means a geocoder cannot reach a .gov host either.
 _TOOL_NETWORK_POLICY: Dict[str, Tuple[str, ...]] = {
-    # Free-text research tools → full approved travel/reference allow-list.
+    # Free-text research tools (Serper primary / Tavily fallback) → full allow-list.
     "tavily_transport_search": _APPROVED_DOMAINS,
     "tavily_reviews_search":   _APPROVED_DOMAINS,
     "tavily_general_research": _APPROVED_DOMAINS,
     "web_research_tavily":     _APPROVED_DOMAINS,
     # Single-purpose API tools → pinned to their own provider host(s) only.
     "geocode_location":        ("opencagedata.com", "openstreetmap.org"),
+    "geocode_place":           ("google.serper.dev", "opencagedata.com", "openstreetmap.org"),
     "live_currency_conversion": ("exchangerate-api.com", "open.er-api.com"),
     "fetch_country_metadata":  ("restcountries.com",),
     "fetch_live_events":       ("ticketmaster.com",),

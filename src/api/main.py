@@ -28,14 +28,35 @@ app = FastAPI(title="Marco Travel Agent API")
 
 @app.on_event("startup")
 async def _warm_models():
-    import threading
+    import asyncio
+    import logging as _log
+    _startup_log = _log.getLogger("startup")
+
     def _load():
+        t0 = time.perf_counter()
         try:
-            from src.services.semantic_cache import warm_embedding_model
+            from src.services.semantic_cache import warm_embedding_model, embed_text, normalize_query
             warm_embedding_model()
-        except Exception:
-            pass
-    threading.Thread(target=_load, daemon=True).start()
+            # Pre-encode strings of varying length so PyTorch JIT warms up
+            # across all realistic token-sequence lengths. Without this the first
+            # real user query triggers a 3-4 s JIT recompile even after model load.
+            _warmup_queries = [
+                "trip",
+                "plan a trip to paris",
+                "I want to plan a 5 day trip to Paris from TLV with a budget of 3000 dollars",
+                "plan me a 10 day honeymoon in Tokyo Japan flying from New York JFK budget 8000 dollars including hotels and activities",
+            ]
+            for q in _warmup_queries:
+                embed_text(normalize_query(q))
+            _startup_log.info(
+                "Embedding model ready. elapsed=%.1fs", time.perf_counter() - t0
+            )
+        except Exception as exc:
+            _startup_log.error("Embedding warm-up failed: %s", exc)
+
+    # Await the thread so FastAPI won't serve /chat until the model is loaded.
+    # Startup adds ~10 s once; every subsequent cache_check costs <1 ms.
+    await asyncio.to_thread(_load)
 
 # ── Health check (required by Railway) ───────────────────────────────────────
 @app.get("/")
@@ -112,7 +133,6 @@ def chat(request: ChatRequest):
     config = {"configurable": {"thread_id": request.session_id}}
     input_state = {
         "messages": [("user", request.message)],
-        "trip_context": None,
         "total_budget": None,
         "critic_attempts": 0,
         "force_replan": False,
@@ -160,7 +180,6 @@ def chat_stream(session_id: str, message: str):
     config = {"configurable": {"thread_id": session_id}}
     input_state = {
         "messages": [("user", message)],
-        "trip_context": None,
         "total_budget": None,
         "critic_attempts": 0,
         "force_replan": False,

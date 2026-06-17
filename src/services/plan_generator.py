@@ -337,7 +337,14 @@ def _build_final_plan(
         if raw_geo:
             try:
                 geo = json.loads(raw_geo)
-                web_enrichment.coordinates = {"lat": geo.get("lat", 0), "lng": geo.get("lng", 0)}
+                lat = geo.get("lat", 0)
+                lng = geo.get("lng", 0)
+                web_enrichment.coordinates = {"lat": lat, "lng": lng}
+                if lat and lng:
+                    from src.tools.web_api_tools import build_map_url
+                    city_label = context.destination_city or ""
+                    map_urls = build_map_url(lat, lng, label=city_label)
+                    web_enrichment.map_url = map_urls.get("static_image") or map_urls.get("google_maps")
             except (json.JSONDecodeError, TypeError):
                 pass
 

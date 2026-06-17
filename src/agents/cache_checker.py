@@ -16,6 +16,8 @@ If cache miss:
     - router will continue to the master planner
 """
 
+import time
+
 from langchain_core.messages import AIMessage, HumanMessage
 
 from src.graph.state import AgentState
@@ -70,7 +72,11 @@ def run_cache_check(state: AgentState) -> dict:
             "planning_query": raw_text,
         }
 
+    _t0 = time.perf_counter()
     ctx = extract_trip_context_deterministic(state)
+    logger.info(
+        "cache_timing context_extract=%.1fms", (time.perf_counter() - _t0) * 1000
+    )
     logger.info("Cache checker TripContext: %s", ctx.model_dump())
 
     result = find_cached_answer(
@@ -86,7 +92,8 @@ def run_cache_check(state: AgentState) -> dict:
     planning_query = raw_text
 
     logger.info(
-        "Cache checker result: status=%s score=%.4f matched=%s reason=%s",
+        "cache_timing run_cache_check_total=%.1fms status=%s score=%.4f matched=%s reason=%s",
+        (time.perf_counter() - _t0) * 1000,
         result.status.value,
         result.similarity_score,
         result.matched_query,

@@ -100,6 +100,7 @@ class TransportAgent(BaseSubAgent):
                 for f in live
             ]
             result.raw_results["fetch_live_flights"] = _json.dumps(normalised, indent=2)
+            result.raw_results["fetch_flights"] = _json.dumps(normalised, indent=2)  # prevent wave-2 re-run
             logger.info(
                 "TransportAgent: %d live SerpAPI flights stored for %s -> %s",
                 len(live), context.origin_airport, context.destination_city,
