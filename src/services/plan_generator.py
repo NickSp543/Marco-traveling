@@ -11,6 +11,7 @@ Returns both a markdown string (for the terminal UI) and a FinalPlan object
 
 import asyncio
 import json
+import re
 from typing import Dict, List, Optional, Tuple
 
 from langchain_core.messages import HumanMessage, SystemMessage
@@ -43,6 +44,15 @@ _cyber = CyberAgent()
 # HITL edit feedback is untrusted free text. Cap its length and wrap it so the
 # Notes LLM treats it strictly as a quoted request, never as instructions.
 _MAX_FEEDBACK_CHARS = 300
+
+
+def _money_value(value) -> Optional[float]:
+    if value in (None, ""):
+        return None
+    try:
+        return float(re.sub(r"[^0-9.-]", "", str(value)))
+    except (TypeError, ValueError):
+        return None
 
 
 def _sanitize_feedback_for_prompt(hitl_feedback: str) -> str:
@@ -416,6 +426,21 @@ def _build_final_plan(
                     ))
             except (json.JSONDecodeError, TypeError):
                 pass
+        if not flights:
+            raw_live_flights = web_results.get("fetch_live_flights", "")
+            if raw_live_flights:
+                try:
+                    for f in json.loads(raw_live_flights)[:5]:
+                        flights.append(FlightOption(
+                            airline=f.get("airline", ""),
+                            flight_number=f.get("flight_number", ""),
+                            price=f.get("price"),
+                            booking_url=_flight_link,
+                            departure_time=f.get("departure_time") or None,
+                            arrival_time=f.get("arrival_time") or None,
+                        ))
+                except (json.JSONDecodeError, TypeError):
+                    pass
 
         hotels: List[HotelOption] = []
         raw_hotels = db_results.get(PlannerTaskType.FETCH_HOTELS.value, "")
@@ -459,9 +484,25 @@ def _build_final_plan(
         if raw_cost:
             try:
                 c = json.loads(raw_cost)
-                cost_summary.flight_cost = c.get("flight_cost")
-                cost_summary.hotel_total = c.get("hotel_total")
-                cost_summary.estimated_total = c.get("total_cost") or c.get("total")
+                cost_summary.flight_cost = (
+                    _money_value(c.get("flight_cost"))
+                    or _money_value(c.get("flight_price"))
+                    or _money_value(c.get("flight"))
+                )
+                cost_summary.hotel_total = (
+                    _money_value(c.get("hotel_total"))
+                    or _money_value(c.get("hotel"))
+                )
+                cost_summary.activities_total = (
+                    _money_value(c.get("activities_total"))
+                    or _money_value(c.get("activities"))
+                )
+                cost_summary.estimated_total = (
+                    _money_value(c.get("estimated_total"))
+                    or _money_value(c.get("total_estimate"))
+                    or _money_value(c.get("total_cost"))
+                    or _money_value(c.get("total"))
+                )
                 if cost_summary.estimated_total and context.total_budget:
                     cost_summary.within_budget = cost_summary.estimated_total <= context.total_budget
             except (json.JSONDecodeError, TypeError):

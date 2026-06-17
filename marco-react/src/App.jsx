@@ -32,7 +32,7 @@ function renderMarkdown(text) {
     .replace(/^# (.+)$/gm,   '<h1 class="md-h1">$1</h1>')
     .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
     .replace(/\*(.+?)\*/g,    '<em>$1</em>')
-    .replace(/^[\-\*] (.+)$/gm,'<li>$1</li>')
+    .replace(/^[*-] (.+)$/gm,'<li>$1</li>')
     .replace(/(<li>.*<\/li>\n?)+/g, s => `<ul class="md-ul">${s}</ul>`)
     .replace(/\n\n/g, '</p><p class="md-p">')
     .replace(/^(?!<[hul])(.+)$/gm, '<p class="md-p">$1</p>')
@@ -48,6 +48,51 @@ function planSummary(text) {
   const budget = text.match(/(?:Total budget|Budget):\s*([^\n]+)/i)?.[1]?.trim();
   const bits = [dest, dur, budget].filter(Boolean);
   return bits.length ? bits.join(' · ') : 'Your trip plan is ready.';
+}
+
+function moneyValue(value) {
+  if (value == null) return 0;
+  const parsed = Number(String(value).replace(/[^0-9.-]/g, ''));
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
+function getBudgetBreakdown(finalPlan = {}, tripContext = {}) {
+  const trips = finalPlan.trips || finalPlan.flights || [];
+  const hotels = finalPlan.hotels || [];
+  const activities = finalPlan.activities || [];
+  const summary = finalPlan.trip_summary || {};
+  const costSummary = finalPlan.cost_summary || {};
+  const days = moneyValue(tripContext.duration_days ?? summary.duration_days);
+  const nights = Math.max(days - 1, 1);
+
+  const flightCost = moneyValue(costSummary.flight_cost)
+    || trips.reduce((sum, trip) => sum + moneyValue(trip.price ?? trip.flight_price ?? trip.amount), 0);
+  const hotelCost = moneyValue(costSummary.hotel_total)
+    || hotels.reduce((sum, hotel) => {
+      const total = moneyValue(hotel.total_price ?? hotel.price_total);
+      if (total) return sum + total;
+      return sum + (moneyValue(hotel.price_per_night ?? hotel.price) * nights);
+    }, 0);
+  const activitiesCost = moneyValue(costSummary.activities_total)
+    || activities.reduce((sum, activity) => sum + moneyValue(activity.price ?? activity.cost), 0);
+  const total = moneyValue(costSummary.estimated_total ?? costSummary.total_cost ?? costSummary.total)
+    || flightCost + hotelCost + activitiesCost;
+  const budget = moneyValue(tripContext.total_budget ?? summary.total_budget);
+
+  return {
+    trips,
+    hotels,
+    activities,
+    days,
+    nights,
+    flightCost,
+    hotelCost,
+    activitiesCost,
+    total,
+    budget,
+    overBudget: Boolean(budget && total > budget),
+    overage: budget && total > budget ? total - budget : 0,
+  };
 }
 
 const MemoizedMessage = React.memo(({ msg }) => {
@@ -109,6 +154,47 @@ const NODE_LABELS = {
   preferences_memory:  { icon: '🧠', label: 'Loading prefs' },
   summarizer:          { icon: '📝', label: 'Summarizing' },
 };
+
+const ONBOARDING_STEPS = [
+  {
+    key: 'destination',
+    question: "Hi! I'm Marco 🌍 Where would you like to travel?",
+    chips: ['🗼 Paris', '🗾 Tokyo', '🗽 New York', '🎡 London', '🌊 Barcelona'],
+    placeholder: 'Type a city or country...',
+  },
+  {
+    key: 'duration',
+    question: (d) => `${d.destination.replace(/^\S+\s/, '')} sounds amazing! ✨ How many days?`,
+    chips: ['3 days', '5 days', '7 days', '10 days', '2 weeks'],
+    placeholder: 'e.g. 5 days, 2 weeks...',
+  },
+  {
+    key: 'departure',
+    question: 'Which airport will you fly from?',
+    chips: ['TLV (Tel Aviv)', 'JFK (New York)', 'LHR (London)', 'CDG (Paris)', 'BER (Berlin)'],
+    placeholder: 'e.g. TLV, JFK, LHR...',
+  },
+  {
+    key: 'budget',
+    question: "What's your total trip budget?",
+    chips: ['$1,000', '$2,000', '$3,000', '$5,000', '$10,000', '💬 Flexible'],
+    placeholder: 'e.g. $3,000 total...',
+  },
+  {
+    key: 'preferences',
+    question: 'Any special preferences for your trip?',
+    chips: ['🏛️ Culture & Museums', '🏖️ Beach & Relax', '🍽️ Food & Dining', '🏔️ Adventure', '🌃 Nightlife', '⏭️ Skip'],
+    placeholder: 'e.g. kosher food, museums, hiking...',
+  },
+];
+
+function SidebarIconButton({ onClick, icon: Icon, title, t, dark }) {
+  return (
+    <button title={title} onClick={onClick} style={{ background: 'none', border: 'none', cursor: 'pointer', color: t.muted, padding: '4px', borderRadius: 6, display: 'flex', alignItems: 'center', justifyContent: 'center', transition: 'all 0.15s' }} onMouseEnter={e => { e.currentTarget.style.color = t.text; e.currentTarget.style.background = dark ? 'rgba(255,255,255,0.1)' : 'rgba(0,0,0,0.05)'; }} onMouseLeave={e => { e.currentTarget.style.color = t.muted; e.currentTarget.style.background = 'none'; }}>
+      <Icon size={14} />
+    </button>
+  );
+}
 
 
 function SplashScreen({ onEnter }) {
@@ -231,10 +317,10 @@ export default function App() {
   const [prompt, setPrompt]                   = useState('');
   const [feedback, setFeedback]               = useState('');
   const [showUpdateInput, setShowUpdateInput] = useState(false);
-  const [cacheHitlResolved, setCacheHitlResolved] = useState(false); 
+  const [cacheHitlResolved, setCacheHitlResolved] = useState(false);
   const [cacheHitPrompted, setCacheHitPrompted] = useState(false);
   const [nodeState, dispatchNode]             = useReducer(nodeReducer, initialNodeState);
-  const [kpi, setKpi]                         = useState({ cacheStatus: 'Cache Miss', cacheTtl: 'Live Feed' });
+  const [, setKpi]                            = useState({ cacheStatus: 'Cache Miss', cacheTtl: 'Live Feed' });
   const [criticData, setCriticData]           = useState(null);
   const [menuOpen, setMenuOpen]               = useState(false);
   const [sidebarOpen, setSidebarOpen]         = useState(true);
@@ -250,30 +336,55 @@ export default function App() {
   const [agentState, setAgentState]           = useState({});
   const [activeCard, setActiveCard]           = useState(null);
   const [mapHighlight, setMapHighlight]       = useState(null);   // itinerary row → map pin sync
-  const [panelMode, setPanelMode]             = useState('split');
-  const [formDest, setFormDest]               = useState('');
-  const [formDates, setFormDates]             = useState('');
-  const [formBudget, setFormBudget]           = useState('');
-  const [formCitizenship, setFormCitizenship] = useState('');
-  const [formAirport, setFormAirport]         = useState('');
-  const [formPreferences, setFormPreferences] = useState('');
   const [editingSession, setEditingSession]   = useState(null);
   const [editValue, setEditValue]             = useState('');
   const [sessionNames, setSessionNames]       = useState(() => { try { const saved = localStorage.getItem('sessionNames'); return saved ? JSON.parse(saved) : {}; } catch { return {}; } });
+  // Onboarding conversation state
+  const [obStep, setObStep]     = useState(0);
+  const [obData, setObData]     = useState({});
+  const [obMessages, setObMessages] = useState([]);
+  const [showNextTrip, setShowNextTrip] = useState(false);
+  const [mapExpanded, setMapExpanded] = useState(false);
+  const [selectedDay, setSelectedDay] = useState(null);
 
   const abortRef  = useRef(null);
   const bottomRef = useRef(null);
+  const messagesScrollRef = useRef(null);
+  const shouldAutoScrollRef = useRef(true);
   const menuRef   = useRef(null);
   const dark = theme === 'dark';
+  const sessionStorageKey = currentUser?.type === 'google' ? `allSessions_${currentUser.sub}` : 'allSessions';
+  const sessionNamesKey   = currentUser?.type === 'google' ? `sessionNames_${currentUser.sub}` : 'sessionNames';
+
+  const persistSessions = useCallback((nextSessions) => {
+    try { localStorage.setItem(sessionStorageKey, JSON.stringify(nextSessions)); } catch { /* ignore storage failures */ }
+  }, [sessionStorageKey]);
+
+  const persistSessionNames = useCallback((nextNames) => {
+    try { localStorage.setItem(sessionNamesKey, JSON.stringify(nextNames)); } catch { /* ignore storage failures */ }
+  }, [sessionNamesKey]);
 
   useEffect(() => {
     if (currentUser?.type === 'google') {
-      try { localStorage.setItem(`activeSession_${currentUser.sub}`, activeSession); } catch {}
+      try { localStorage.setItem(`activeSession_${currentUser.sub}`, activeSession); } catch { /* ignore storage failures */ }
     }
   }, [activeSession, currentUser]);
   useEffect(() => { const h = e => { if (menuRef.current && !menuRef.current.contains(e.target)) setMenuOpen(false); }; document.addEventListener('mousedown', h); return () => document.removeEventListener('mousedown', h); }, []);
   useEffect(() => { const h = e => { if (userMenuRef.current && !userMenuRef.current.contains(e.target)) setUserMenuOpen(false); }; document.addEventListener('mousedown', h); return () => document.removeEventListener('mousedown', h); }, []);
-  useEffect(() => { bottomRef.current?.scrollIntoView({ behavior: 'smooth' }); }, [messages, nodeState.active]);
+  useEffect(() => {
+    if (!shouldAutoScrollRef.current) return undefined;
+    const frame = requestAnimationFrame(() => {
+      const el = messagesScrollRef.current;
+      if (el) el.scrollTop = el.scrollHeight;
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [messages.length, nodeState.isLoading, hitlPending, showNextTrip, agentState.final_plan]);
+
+  const handleMessagesScroll = () => {
+    const el = messagesScrollRef.current;
+    if (!el) return;
+    shouldAutoScrollRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 180;
+  };
 
   // ── Live log SSE connection ──────────────────────────────────────────────
   useEffect(() => {
@@ -286,7 +397,7 @@ export default function App() {
           const next = [...prev, line];
           return next.length > 500 ? next.slice(-500) : next;
         });
-      } catch {}
+      } catch { /* ignore malformed log lines */ }
     };
     return () => es.close();
   }, []);
@@ -295,19 +406,13 @@ export default function App() {
     if (logsOpen) logsEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [logLines, logsOpen]);
 
-  useEffect(() => {
-    if (activeSession) {
-      fetchState(activeSession);
-    }
-  }, [activeSession]);
-
   const fetchState = useCallback(async (sid) => {
     try {
       const r = await fetch(`${BASE_URL}/session/${sid}/state`);
       if (!r.ok) return;
       const data = await r.json();
       const vals = data.values || {};
-      
+
       vals._next = data.next || [];
       setAgentState(vals);
 
@@ -316,67 +421,67 @@ export default function App() {
         const role = (m.type === 'human' || String(m.id || '').includes('Human')) ? 'user' : 'assistant';
         return { role, content: String(content) };
       }).filter(m => m.content.trim());
-      
+
       setMessages(msgs);
-      
+
       const isCacheHit = vals.cache_status && vals.cache_status.toLowerCase() === 'hit';
       const hasPlanResult = vals.planner_task_results && Object.values(vals.planner_task_results).some(v => v !== null && v !== undefined);
-      
+
       if (msgs.length > 0 || hasPlanResult || vals.final_plan || vals.planner_structured_results || isCacheHit) {
         setHasStartedChat(true);
       } else {
         setHasStartedChat(false);
       }
-      
+
       setKpi({ cacheStatus: vals.cache_status || 'Cache Miss', cacheTtl: vals.cache_ttl || 'Live Feed' });
       const cd = vals.critique_result || null;
       setCriticData(cd?.score != null ? cd : null);
-      
+
       const isGraphPaused = vals._next.length > 0;
       setGraphPaused(isGraphPaused);
-      const hasHitlIndication = vals.awaiting_hitl_decision || 
-                                vals.awaiting_user_clarification || 
+      const hasHitlIndication = vals.awaiting_hitl_decision ||
+                                vals.awaiting_user_clarification ||
                                 (vals.critique_result && !vals.planner_status?.includes('completed'));
-                                
+
       let isCacheHandled = false;
       try {
         const resolved = JSON.parse(localStorage.getItem('resolvedSessions') || '[]');
         if (resolved.includes(sid)) isCacheHandled = true;
-      } catch {}
+      } catch { /* ignore malformed local storage */ }
 
       const cacheHitAwaiting = isCacheHit && !isGraphPaused && !cacheHitlResolved && !isCacheHandled;
       setHitlPending((isGraphPaused && hasHitlIndication) || cacheHitAwaiting);
     } catch (err) { console.error("Error fetching state:", err); }
   }, [cacheHitlResolved]);
 
-  const checkStatus = (key) => {
-    const isCacheHit = agentState?.cache_status && agentState.cache_status.toLowerCase() === 'hit';
-    const exists = agentState?.planner_task_results?.[key] || agentState?.final_plan?.[key] || agentState?.planner_structured_results?.[key] || (key === 'fetch_weather' && agentState?.trip_context);
-    return (exists || isCacheHit) ? 'Completed' : 'Pending';
-  };
-
-  const sessionStorageKey = currentUser?.type === 'google' ? `allSessions_${currentUser.sub}` : null;
-  const sessionNamesKey   = currentUser?.type === 'google' ? `sessionNames_${currentUser.sub}` : null;
+  useEffect(() => {
+    if (!activeSession) return undefined;
+    const id = window.setTimeout(() => fetchState(activeSession), 0);
+    return () => window.clearTimeout(id);
+  }, [activeSession, fetchState]);
 
   const handleNewPlan = () => {
     const newId = crypto.randomUUID();
     setSessions(prev => {
       const updated = [...new Set([...prev, newId])];
-      if (sessionStorageKey) try { localStorage.setItem(sessionStorageKey, JSON.stringify(updated)); } catch {}
+      persistSessions(updated);
       return updated;
     });
     setActiveSession(newId);
-    setMessages([]); 
+    setMessages([]);
     setFeedback(''); setPrompt(''); setHasStartedChat(false); setShowUpdateInput(false); setCacheHitlResolved(false); setCacheHitPrompted(false); setGraphPaused(false);
-    setPanelMode('split'); setAgentState({}); setActiveCard(null);
+    setAgentState({}); setActiveCard(null); setMapExpanded(false); setMapHighlight(null); setSelectedDay(null);
+    setObStep(0); setObData({});
+    setObMessages([{ role: 'assistant', content: ONBOARDING_STEPS[0].question, chips: ONBOARDING_STEPS[0].chips }]);
+    setShowNextTrip(false);
   };
 
   const handleDelete = async (sid, e) => {
     e.stopPropagation();
-    try { await fetch(`${BASE_URL}/session/${sid}`, { method: 'DELETE' }); } catch {}
+    try { await fetch(`${BASE_URL}/session/${sid}`, { method: 'DELETE' }); } catch { /* ignore network failures */ }
     setSessions(prev => {
       const updated = prev.filter(s => s !== sid);
-      if (sessionStorageKey) try { localStorage.setItem(sessionStorageKey, JSON.stringify(updated)); } catch {}
+      persistSessions(updated);
       return updated;
     });
     if (sid === activeSession) handleNewPlan();
@@ -388,26 +493,30 @@ export default function App() {
     setEditingSession(null);
     if (!editValue.trim()) return;
     const finalName = editValue.trim();
-    setSessionNames(prev => { const updated = { ...prev, [sid]: finalName }; if (sessionNamesKey) try { localStorage.setItem(sessionNamesKey, JSON.stringify(updated)); } catch {} return updated; });
-    try { await fetch(`${BASE_URL}/session/${sid}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: finalName }) }); } catch (err) {}
+    setSessionNames(prev => {
+      const updated = { ...prev, [sid]: finalName };
+      persistSessionNames(updated);
+      return updated;
+    });
+    try { await fetch(`${BASE_URL}/session/${sid}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: finalName }) }); } catch { /* ignore network failures */ }
   };
 
   const handleReset = async () => {
     if (!window.confirm('Are you sure you want to clear your local trips?')) return;
     for (const sid of sessions) {
-      try { await fetch(`${BASE_URL}/session/${sid}`, { method: 'DELETE' }); } catch {}
+      try { await fetch(`${BASE_URL}/session/${sid}`, { method: 'DELETE' }); } catch { /* ignore network failures */ }
     }
     setSessions([]);
-    if (sessionStorageKey) localStorage.removeItem(sessionStorageKey);
-    if (sessionNamesKey) localStorage.removeItem(sessionNamesKey);
-    setMenuOpen(false); 
+    localStorage.removeItem(sessionStorageKey);
+    localStorage.removeItem(sessionNamesKey);
+    setMenuOpen(false);
     handleNewPlan();
   };
 
   const handleRefresh = () => { fetchState(activeSession); setMenuOpen(false); };
-  
+
   const handlePrint = (e) => {
-    e.stopPropagation(); 
+    e.stopPropagation();
     setMenuOpen(false);
     setTimeout(() => {
         window.print();
@@ -415,15 +524,24 @@ export default function App() {
   };
 
   const executeChat = async (userContent) => {
-    setPrompt(''); 
-    setMessages(prev => [...prev, { role: 'user', content: userContent }]); 
-    setHasStartedChat(true); 
+    setPrompt('');
+    setMessages(prev => [...prev, { role: 'user', content: userContent }]);
+    setHasStartedChat(true);
     dispatchNode({ type: 'START' });
+    // Auto-name session from first direct message if it has no name yet
+    setSessionNames(prev => {
+      if (prev[activeSession]) return prev;
+      const words = userContent.trim().split(/\s+/).slice(0, 5).join(' ');
+      const label = words.length > 30 ? words.slice(0, 30) + '…' : words;
+      const updated = { ...prev, [activeSession]: `💬 ${label}` };
+      persistSessionNames(updated);
+      return updated;
+    });
     setCriticData(null);
     setShowUpdateInput(false);
     setCacheHitlResolved(false);
     setCacheHitPrompted(false);
-    
+
     const controller = new AbortController(); abortRef.current = controller;
     try {
       const res = await fetch(`${BASE_URL}/chat/stream/${activeSession}?message=${encodeURIComponent(userContent)}`, { signal: controller.signal });
@@ -447,13 +565,13 @@ export default function App() {
                 setMessages(prev => [...prev, { role: 'assistant', content: promptText }]);
                 setCacheHitPrompted(true);
               }
-              dispatchNode({ type: 'DONE' }); 
+              dispatchNode({ type: 'DONE' });
               setTimeout(() => fetchState(activeSession), 300);
-            } else if (ev.type === 'error') { 
-              setMessages(prev => [...prev, { role: 'assistant', content: `Error: ${ev.reply}` }]); 
+            } else if (ev.type === 'error') {
+              setMessages(prev => [...prev, { role: 'assistant', content: `Error: ${ev.reply}` }]);
               dispatchNode({ type: 'DONE' });
             }
-          } catch {}
+          } catch { /* ignore malformed stream event */ }
         }
       }
     } catch (err) {
@@ -468,14 +586,6 @@ export default function App() {
     executeChat(prompt.trim());
   };
 
-  const handleFormSubmit = e => {
-    if (e) e.preventDefault();
-    if (!formDest.trim() || !formCitizenship.trim() || !formAirport.trim() || !formDates.trim() || !formBudget.trim() || nodeState.isLoading || graphPaused) return;
-    const destWithPrefs = formPreferences ? `${formDest.trim()} (Preferences: ${formPreferences.trim()})` : formDest.trim();
-    const content = `Plan a trip to ${destWithPrefs}.${formDates ? ` Dates: ${formDates}.` : ''}${formBudget ? ` Budget: ${formBudget}.` : ''} Citizenship: ${formCitizenship.trim()}. Departure Airport: ${formAirport.trim()}.`;
-    executeChat(content);
-  }
-
   const handleHitl = async action => {
     const isPaused = agentState?._next?.length > 0;
     const isCacheHit = agentState?.cache_status?.toLowerCase() === 'hit';
@@ -484,14 +594,14 @@ export default function App() {
         setCacheHitlResolved(true);
         setHitlPending(false);
         setShowUpdateInput(false);
-        
+
         try {
           const resolved = JSON.parse(localStorage.getItem('resolvedSessions') || '[]');
           if (!resolved.includes(activeSession)) {
             localStorage.setItem('resolvedSessions', JSON.stringify([...resolved, activeSession]));
           }
-        } catch {}
-        
+        } catch { /* ignore malformed local storage */ }
+
         if (action === 'approve') {
             setMessages(prev => [...prev, { role: 'assistant', content: 'Plan successfully approved from cache! Have a wonderful trip 🌍' }]);
         } else if (action === 'reject') {
@@ -514,13 +624,83 @@ export default function App() {
       const data = await res.json();
       if (data.reply) setMessages(prev => [...prev, { role: 'assistant', content: data.reply }]);
       setHitlPending(data.hitl || false); setFeedback('');
-    } catch { 
-      setMessages(prev => [...prev, { role: 'assistant', content: 'Resume action failed.' }]); 
-    } 
-    finally { 
-      dispatchNode({ type: 'DONE' }); 
-      fetchState(activeSession); 
+    } catch {
+      setMessages(prev => [...prev, { role: 'assistant', content: 'Resume action failed.' }]);
     }
+    finally {
+      dispatchNode({ type: 'DONE' });
+      fetchState(activeSession);
+    }
+  };
+
+  // Reset onboarding when switching sessions
+  useEffect(() => {
+    const id = window.setTimeout(() => {
+      setObStep(0);
+      setObData({});
+      setObMessages([{
+        role: 'assistant',
+        content: ONBOARDING_STEPS[0].question,
+        chips: ONBOARDING_STEPS[0].chips,
+      }]);
+      setPrompt('');
+      setShowNextTrip(false);
+    }, 0);
+    return () => window.clearTimeout(id);
+  }, [activeSession]);
+
+  // Show "another trip?" after plan is fully delivered and user is idle
+  const prevLoadingRef = useRef(false);
+  useEffect(() => {
+    const planDone = agentState.final_plan && !nodeState.isLoading && !hitlPending && hasStartedChat;
+    const wasLoading = prevLoadingRef.current;
+    if (wasLoading && !nodeState.isLoading && planDone) {
+      const t = setTimeout(() => setShowNextTrip(true), 1200);
+      return () => clearTimeout(t);
+    }
+    prevLoadingRef.current = nodeState.isLoading;
+  }, [nodeState.isLoading, agentState.final_plan, hitlPending, hasStartedChat]);
+
+  const advanceOnboarding = (answer) => {
+    const step = ONBOARDING_STEPS[obStep];
+    const newData = { ...obData, [step.key]: answer };
+    setObData(newData);
+    const userMsg = { role: 'user', content: answer };
+    const nextIdx = obStep + 1;
+    if (nextIdx < ONBOARDING_STEPS.length) {
+      const next = ONBOARDING_STEPS[nextIdx];
+      const q = typeof next.question === 'function' ? next.question(newData) : next.question;
+      setObMessages(prev => [...prev, userMsg, { role: 'assistant', content: q, chips: next.chips }]);
+      setObStep(nextIdx);
+    } else {
+      setObMessages(prev => [...prev, userMsg, { role: 'assistant', content: 'Perfect! Planning your trip now... 🗺️' }]);
+      setObStep(ONBOARDING_STEPS.length);
+      const dest = newData.destination.replace(/^\S+\s/, '').split('(')[0].trim();
+      // Auto-name session from destination + duration
+      const sessionLabel = `✈️ ${dest}${newData.duration ? ` · ${newData.duration}` : ''}`;
+      setSessionNames(prev => {
+        const updated = { ...prev, [activeSession]: sessionLabel };
+        persistSessionNames(updated);
+        return updated;
+      });
+      const airport = (newData.departure || '').match(/^([A-Z]{3})/)?.[1] || (newData.departure || '').split('(')[0].trim();
+      const prefs = (newData.preferences || '').includes('Skip') ? '' : (newData.preferences || '').replace(/^\S+\s/, '').trim();
+      const budget = (newData.budget || '').replace('💬 Flexible', '').trim();
+      const parts = [`Plan a trip to ${dest}`];
+      if (newData.duration) parts.push(`for ${newData.duration}`);
+      if (airport) parts.push(`from ${airport}`);
+      if (budget) parts.push(`with a budget of ${budget}`);
+      if (prefs) parts.push(`Preferences: ${prefs}`);
+      executeChat(parts.join(', ') + '.');
+    }
+    setPrompt('');
+  };
+
+  const handleObChip = (chip) => { advanceOnboarding(chip); };
+  const handleObSubmit = (e) => {
+    if (e) e.preventDefault();
+    if (!prompt.trim() || nodeState.isLoading) return;
+    advanceOnboarding(prompt.trim());
   };
 
   const otherSessions = [...new Set([...sessions, activeSession])].filter(s => s !== activeSession);
@@ -556,12 +736,6 @@ export default function App() {
     sidebarBg: 'rgba(247, 243, 237, 0.88)'
   };
 
-  const SidebarBtn = ({ onClick, icon: Icon, title }) => (
-    <button title={title} onClick={onClick} style={{ background: 'none', border: 'none', cursor: 'pointer', color: t.muted, padding: '4px', borderRadius: 6, display: 'flex', alignItems: 'center', justifyContent: 'center', transition: 'all 0.15s' }} onMouseEnter={e => { e.currentTarget.style.color = t.text; e.currentTarget.style.background = dark ? 'rgba(255,255,255,0.1)' : 'rgba(0,0,0,0.05)'; }} onMouseLeave={e => { e.currentTarget.style.color = t.muted; e.currentTarget.style.background = 'none'; }}>
-      <Icon size={14} />
-    </button>
-  );
-
   return (
     <GoogleOAuthProvider clientId={GOOGLE_CLIENT_ID}>
     <>
@@ -577,10 +751,22 @@ export default function App() {
           // Restore their session list
           const savedSessions = localStorage.getItem(`allSessions_${user.sub}`);
           if (savedSessions) setSessions(JSON.parse(savedSessions));
+          try {
+            const savedNames = localStorage.getItem(`sessionNames_${user.sub}`);
+            setSessionNames(savedNames ? JSON.parse(savedNames) : {});
+          } catch {
+            setSessionNames({});
+          }
         } else {
           // Guest: fresh random session, no persistence
           setActiveSession(crypto.randomUUID());
           setSessions([]);
+          try {
+            const savedNames = localStorage.getItem('sessionNames');
+            setSessionNames(savedNames ? JSON.parse(savedNames) : {});
+          } catch {
+            setSessionNames({});
+          }
         }
         setShowSplash(false);
       }} />}
@@ -639,7 +825,7 @@ export default function App() {
           .btn-ghost:hover:not(:disabled) { background:${dark ? 'rgba(255, 255, 255, 0.05)' : 'rgba(0, 0, 0, 0.05)'}; color:${t.text}; }
           .btn-outline { background:transparent; color:${t.text}; border:1px solid ${t.border}; }
           .btn-outline:hover:not(:disabled) { background:${dark ? 'rgba(255, 255, 255, 0.03)' : 'rgba(0, 0, 0, 0.02)'}; border-color:${t.borderHi}; }
-          
+
           /* Modals Buttons */
           .btn-green { background:${t.green}; color:#fff; }
           .btn-green:hover:not(:disabled) { background:#059669; }
@@ -665,35 +851,35 @@ export default function App() {
           .menu-danger { color:${t.red}; }
 
            @media print {
-                .no-print, .sidebar, .left-panel header, .right-panel header, .btn, .input-wrap, .bg-canvas, .world-dots, .plane-trail { 
-                    display: none !important; 
+                .no-print, .sidebar, .left-panel header, .right-panel header, .btn, .input-wrap, .bg-canvas, .world-dots, .plane-trail {
+                    display: none !important;
                 }
 
                 /* פותחים את ה-Container של התוכן */
                 body, html, #root { height: auto !important; overflow: visible !important; }
-                
+
                 /* מוודאים שהתוכן המרכזי תופס את כל הדף */
-                .left-panel, .right-panel { 
-                    display: block !important; 
-                    width: 100% !important; 
-                    overflow: visible !important; 
-                    position: static !important; 
+                .left-panel, .right-panel {
+                    display: block !important;
+                    width: 100% !important;
+                    overflow: visible !important;
+                    position: static !important;
                 }
 
                 /* עיצוב הבועות והכרטיסיות להדפסה */
-                .bubble, .dynamic-card { 
-                    border: 1px solid #ccc !important; 
-                    background: #fff !important; 
-                    color: #000 !important; 
-                    margin-bottom: 15px !important; 
+                .bubble, .dynamic-card {
+                    border: 1px solid #ccc !important;
+                    background: #fff !important;
+                    color: #000 !important;
+                    margin-bottom: 15px !important;
                     page-break-inside: avoid !important;
                     display: block !important;
                     width: 100% !important;
                 }
 
                 /* תיקון טקסט בתוך הבועות */
-                .bubble *, .dynamic-card * { 
-                    color: #000 !important; 
+                .bubble *, .dynamic-card * {
+                    color: #000 !important;
                 }
           }
 
@@ -701,20 +887,20 @@ export default function App() {
           .cache-modal-md { display: flex; flex-direction: column; gap: 16px; font-family: inherit; }
           .cache-modal-md ul, .cache-modal-md ol { list-style: none; padding: 0; margin: 12px 0; display: flex; flex-direction: column; gap: 10px; }
           .sexy-list { display: flex; flex-direction: column; gap: 10px; margin-top: 8px; width: 100%; }
-          .sexy-list-item { 
-            background: ${dark ? 'rgba(255,255,255,0.03)' : 'rgba(0,0,0,0.02)'}; 
-            padding: 14px 18px; 
-            border-radius: 12px; 
-            border-left: 4px solid ${t.accent}; 
-            display: flex; 
-            flex-direction: column; 
-            gap: 4px; 
-            transition: all 0.25s ease; 
+          .sexy-list-item {
+            background: ${dark ? 'rgba(255,255,255,0.03)' : 'rgba(0,0,0,0.02)'};
+            padding: 14px 18px;
+            border-radius: 12px;
+            border-left: 4px solid ${t.accent};
+            display: flex;
+            flex-direction: column;
+            gap: 4px;
+            transition: all 0.25s ease;
             box-shadow: 0 4px 12px rgba(0,0,0,0.02);
           }
-          .sexy-list-item:hover { 
-            transform: translateX(5px); 
-            background: ${dark ? 'rgba(255,255,255,0.05)' : 'rgba(0,0,0,0.04)'}; 
+          .sexy-list-item:hover {
+            transform: translateX(5px);
+            background: ${dark ? 'rgba(255,255,255,0.05)' : 'rgba(0,0,0,0.04)'};
             border-color: ${t.green};
           }
           .sexy-list-item-title { font-size: 14.5px; font-weight: 500; color: ${t.text}; line-height: 1.5; }
@@ -739,769 +925,791 @@ export default function App() {
           </div>
         ))}
 
-        {/* ── Sidebar ── */}
+        {/* ── Sidebar (ChatGPT-style) ── */}
         <div className="no-print" style={{
-          width: sidebarOpen ? 260 : 0, minWidth: sidebarOpen ? 260 : 0,
-          overflow:'hidden', transition:'width 0.3s cubic-bezier(0.16, 1, 0.3, 1), min-width 0.3s cubic-bezier(0.16, 1, 0.3, 1)',
-          borderRight:`1px solid ${t.border}`, background: t.sidebarBg, backdropFilter: 'blur(15px)', display:'flex', flexDirection:'column', position:'relative', zIndex:10,
+          width: sidebarOpen ? 220 : 0, minWidth: sidebarOpen ? 220 : 0,
+          overflow: 'hidden', transition: 'width 0.3s cubic-bezier(0.16, 1, 0.3, 1), min-width 0.3s cubic-bezier(0.16, 1, 0.3, 1)',
+          borderRight: `1px solid ${t.border}`, background: t.sidebarBg, backdropFilter: 'blur(15px)',
+          display: 'flex', flexDirection: 'column', position: 'relative', zIndex: 10,
         }}>
-            <div style={{ padding:'20px 16px', width:260, display:'flex', flexDirection:'column', height:'100%' }}>
-            <div style={{ display:'flex', alignItems:'center', justifyContent:'space-between', marginBottom:24 }}>
-              <div style={{ display:'flex', alignItems:'center', gap:8 }}>
-                <span style={{ fontSize:16, fontWeight:800, color:t.text, letterSpacing:'-0.02em', textTransform: 'LOWERCASE' }}>marco</span>
-              </div>
-              <button className="btn btn-ghost" style={{ padding:'6px' }} onClick={() => setSidebarOpen(false)}><Icons.Menu size={16}/></button>
+          <div style={{ padding: '14px 10px', width: 220, display: 'flex', flexDirection: 'column', height: '100%' }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 14, padding: '2px 4px' }}>
+              <span style={{ fontSize: 15, fontWeight: 800, color: t.text, letterSpacing: '-0.03em' }}>marco</span>
+              <button className="btn btn-ghost" style={{ padding: 6, borderRadius: 8 }} onClick={() => setSidebarOpen(false)}><Icons.Menu size={15} /></button>
             </div>
 
-            <button className="btn btn-outline" style={{ padding: '12px 14px', marginBottom: 24, width: '100%', fontSize: '13px' }} onClick={handleNewPlan}>
-              + Start New Session
+            <button className="btn btn-outline" style={{ padding: '9px 12px', marginBottom: 14, width: '100%', fontSize: 13, borderRadius: 10, display: 'flex', alignItems: 'center', gap: 6, justifyContent: 'center' }} onClick={handleNewPlan}>
+              <span style={{ fontSize: 16, lineHeight: 1 }}>+</span> New Journey
             </button>
 
-            <div style={{ marginBottom:20 }}>
-              <div style={{ fontSize:10, fontWeight:700, color:t.muted, letterSpacing:'0.09em', textTransform:'uppercase', marginBottom:8 }}>Active Journey</div>
-              <div className="sess-row active" style={{ cursor:'default' }}>
-                <div style={{ display:'flex', alignItems:'center', gap:7, overflow:'hidden', textOverflow:'ellipsis', whiteSpace:'nowrap', flex: 1 }}>
-                  <span style={{ width:6, height:6, borderRadius:'50%', background:t.accent, flexShrink:0 }} />
+            <div style={{ flex: 1, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 1 }}>
+              <div style={{ fontSize: 10, fontWeight: 700, color: t.muted, letterSpacing: '0.08em', textTransform: 'uppercase', padding: '2px 8px', marginBottom: 2 }}>Current</div>
+              <div className="sess-row active" style={{ cursor: 'default', borderRadius: 8, padding: '8px 10px' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6, overflow: 'hidden', flex: 1 }}>
                   {editingSession === activeSession ? (
                     <input autoFocus value={editValue} onChange={e => setEditValue(e.target.value)} onBlur={() => handleSaveEdit(activeSession)} onKeyDown={e => { if (e.key === 'Enter') handleSaveEdit(activeSession); if (e.key === 'Escape') setEditingSession(null); }} onClick={e => e.stopPropagation()} style={{ background: 'transparent', border: `1px solid ${t.accent}`, color: t.text, outline: 'none', borderRadius: 4, padding: '2px 6px', fontSize: 'inherit', width: '100%', fontFamily: 'inherit' }} />
                   ) : (
-                    <span style={{ overflow:'hidden', textOverflow:'ellipsis' }}>{sessionNames[activeSession] || activeSession.substring(0,8) + '…'}</span>
+                    <span style={{ fontSize: 13, fontWeight: 500, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: t.text }}>
+                      {sessionNames[activeSession] || 'New journey'}
+                    </span>
                   )}
                 </div>
                 {!editingSession && (
-                  <div style={{ display:'flex', alignItems:'center', gap:2, flexShrink:0 }}>
-                    <SidebarBtn onClick={e => handleStartEdit(activeSession, e)} icon={Icons.Pencil} title="Rename" />
-                    <SidebarBtn onClick={e => handleDelete(activeSession, e)} icon={Icons.Trash} title="Delete" />
+                  <div style={{ display: 'flex', gap: 1, flexShrink: 0 }}>
+                    <SidebarIconButton onClick={e => handleStartEdit(activeSession, e)} icon={Icons.Pencil} title="Rename" t={t} dark={dark} />
+                    <SidebarIconButton onClick={e => handleDelete(activeSession, e)} icon={Icons.Trash} title="Delete" t={t} dark={dark} />
                   </div>
                 )}
               </div>
-            </div>
 
-            {otherSessions.length > 0 && (
-              <div style={{ flex:1, overflow:'hidden', display:'flex', flexDirection:'column' }}>
-                <div style={{ fontSize:10, fontWeight:700, color:t.muted, letterSpacing:'0.09em', textTransform:'uppercase', marginBottom:8 }}>Saved Trips</div>
-                <div style={{ overflowY:'auto', flex:1, display:'flex', flexDirection:'column', gap:4 }}>
+              {otherSessions.length > 0 && (
+                <>
+                  <div style={{ fontSize: 10, fontWeight: 700, color: t.muted, letterSpacing: '0.08em', textTransform: 'uppercase', padding: '8px 8px 2px', marginTop: 6 }}>History</div>
                   {otherSessions.map(s => (
-                    <div key={s} className="sess-row" onClick={() => setActiveSession(s)}>
-                      <div style={{ display:'flex', alignItems:'center', gap:7, overflow:'hidden', textOverflow:'ellipsis', whiteSpace:'nowrap', flex: 1 }}>
+                    <div key={s} className="sess-row" style={{ borderRadius: 8, padding: '8px 10px' }} onClick={() => setActiveSession(s)}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 6, overflow: 'hidden', flex: 1 }}>
                         {editingSession === s ? (
                           <input autoFocus value={editValue} onChange={e => setEditValue(e.target.value)} onBlur={() => handleSaveEdit(s)} onKeyDown={e => { if (e.key === 'Enter') handleSaveEdit(s); if (e.key === 'Escape') setEditingSession(null); }} onClick={e => e.stopPropagation()} style={{ background: 'transparent', border: `1px solid ${t.accent}`, color: t.text, outline: 'none', borderRadius: 4, padding: '2px 6px', fontSize: 'inherit', width: '100%', fontFamily: 'inherit' }} />
                         ) : (
-                          <span style={{ color:t.muted, overflow:'hidden', textOverflow:'ellipsis' }}>{sessionNames[s] || s.substring(0,8) + '…'}</span>
+                          <span style={{ fontSize: 13, color: t.muted, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                            {sessionNames[s] || s.substring(0, 14) + '…'}
+                          </span>
                         )}
                       </div>
                       {editingSession !== s && (
-                        <div style={{ display:'flex', alignItems:'center', gap:2, flexShrink:0 }}>
-                          <SidebarBtn onClick={e => handleStartEdit(s, e)} icon={Icons.Pencil} title="Rename" />
-                          <SidebarBtn onClick={e => handleDelete(s, e)} icon={Icons.Trash} title="Delete" />
+                        <div style={{ display: 'flex', gap: 1, flexShrink: 0 }}>
+                          <SidebarIconButton onClick={e => handleStartEdit(s, e)} icon={Icons.Pencil} title="Rename" t={t} dark={dark} />
+                          <SidebarIconButton onClick={e => handleDelete(s, e)} icon={Icons.Trash} title="Delete" t={t} dark={dark} />
                         </div>
                       )}
                     </div>
                   ))}
-                </div>
-              </div>
-            )}
+                </>
+              )}
+            </div>
           </div>
         </div>
 
-        {/* ── Split Screen Container ── */}
-        <div style={{ flex:1, display:'flex', overflow:'hidden', position:'relative', zIndex:5 }}>
-          
-          {/* ── LEFT PANEL: Conversational UI ── */}
-          <div className="left-panel" style={{ 
-            width: panelMode === 'left' ? '100%' : panelMode === 'split' ? '45%' : '0', 
-            minWidth: panelMode === 'right' ? '0' : '400px',
-            opacity: panelMode === 'right' ? 0 : 1,
-            display: 'flex', flexDirection: 'column', 
-            borderRight: panelMode !== 'right' ? `1px solid ${t.border}` : 'none', 
-            background: dark ? 'rgba(10, 15, 24, 0.4)' : 'rgba(250, 248, 245, 0.4)',
-            transition: 'all 0.4s cubic-bezier(0.16, 1, 0.3, 1)',
-            overflow: 'hidden'
-          }}>
-            
-            {/* Header Left */}
-            <div style={{ padding: '16px 24px', borderBottom: `1px solid ${t.border}`, display: 'flex', alignItems: 'center', justifyContent: 'space-between', backdropFilter: 'blur(20px)', height: '65px', minHeight: '65px', position: 'relative', zIndex: 10 }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-                {!sidebarOpen && <button className="btn btn-ghost" style={{ padding:'6px' }} onClick={() => setSidebarOpen(true)}><Icons.Menu size={16}/></button>}
-                <h2 style={{ fontSize: 18, fontWeight: 700, margin: 0, color: t.text, whiteSpace: 'nowrap' }}>Where to today?</h2>
-              </div>
-              <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-                <button className="btn btn-ghost" onClick={() => setPanelMode(panelMode === 'left' ? 'split' : 'left')} style={{ padding: '6px' }} title={panelMode === 'left' ? "Restore Split" : "Maximize Chat"}>
-                  {panelMode === 'left' ? <Icons.Collapse size={16}/> : <Icons.Expand size={16}/>}
+        {/* ── Main: Chat + Map ── */}
+        <div style={{ flex: 1, display: 'flex', overflow: 'hidden', position: 'relative', zIndex: 5 }}>
+
+          {/* ── Chat Panel ── */}
+          <div className="left-panel" style={{ flex: 1, display: 'flex', flexDirection: 'column', minWidth: 0, background: dark ? 'rgba(10, 15, 24, 0.4)' : 'rgba(250, 248, 245, 0.4)', overflow: 'hidden' }}>
+
+            {/* ── Header (Apple-level) ── */}
+            <div style={{ height: 52, display: 'flex', alignItems: 'center', padding: '0 16px 0 20px', gap: 6, borderBottom: `1px solid ${t.border}`, backdropFilter: 'blur(20px)', position: 'relative', zIndex: 10, flexShrink: 0 }}>
+              {!sidebarOpen && (
+                <button className="btn btn-ghost" style={{ padding: 7, borderRadius: 8, flexShrink: 0 }} onClick={() => setSidebarOpen(true)}>
+                  <Icons.Menu size={15} />
                 </button>
-                
-                <div ref={menuRef} style={{ position:'relative' }}>
-                  <button className="btn btn-ghost" style={{ padding:'6px' }} onClick={() => setMenuOpen(v => !v)}><Icons.More size={18}/></button>
-                  {menuOpen && (
-                    <div style={{ position:'absolute', right:0, top:'calc(100% + 8px)', width:210, background:t.surfaceHi, border:`1px solid ${t.border}`, borderRadius:12, boxShadow:`0 12px 40px ${dark?'rgba(0,0,0,0.5)':'rgba(0,0,0,0.1)'}`, overflow:'hidden', zIndex:100 }}>
-                      <div className="menu-item" onClick={handleRefresh}><span>Refresh Session</span></div>
-                      <div style={{ height:1, background:t.border }} />
-                      <div className="menu-item" onClick={(e) => handlePrint(e)}><span>Print Itinerary</span></div>
-                      <div style={{ height:1, background:t.border }} />
-                      <div className="menu-item menu-danger" onClick={handleReset}><span>Erase All Data</span></div>
-                    </div>
-                  )}
-                </div>
-              </div>
-            </div>
+              )}
 
-            {/* Chat History */}
-            <div style={{ flex: 1, overflowY: 'auto', padding: '24px', display: 'flex', flexDirection: 'column', gap: 20 }}>
-              {messages.map((msg, idx) => (
-                <div key={idx} className="fade-up" style={{ display:'flex', flexDirection:'column', gap:6 }}>
-                  <span style={{ fontSize:10, fontWeight:700, color:t.muted, textTransform:'lowercase', letterSpacing:'0.08em' }}>
-                    {msg.role === 'user' ? 'GUEST' : 'marco'}
-                  </span>
-                  <MemoizedMessage msg={msg} />
-                </div>
-              ))}
+              {/* Session title */}
+              <span style={{ fontSize: 13.5, fontWeight: 600, color: t.text, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: 1, letterSpacing: '-0.01em' }}>
+                {sessionNames[activeSession] || 'New journey'}
+              </span>
 
-              {/* Status Pills */}
+              {/* Loading pill */}
               {nodeState.isLoading && (
-                <div className="fade-up" style={{ padding: '18px', background: t.surface, borderRadius: '16px', border: `1px solid ${t.border}` }}>
-                   <div style={{ display:'flex', alignItems:'center', gap:8, fontSize:13, fontWeight:600, color:t.accent, marginBottom: 14 }}>
-                    <Spinner /> Orchestrating Itinerary...
-                  </div>
-                  <div style={{ display:'flex', flexWrap:'wrap', gap:8 }}>
-                    {Object.keys(NODE_LABELS).filter(node => nodeState.active.includes(node) || nodeState.completed.includes(node)).map(node => {
-                      const isActive = nodeState.active.includes(node);
-                      const isDone   = nodeState.completed.includes(node) && !isActive;
-                      const { icon, label } = NODE_LABELS[node];
-                      return (
-                        <span key={node} className={`npill ${isActive?'npill-active':isDone?'npill-done':'npill-waiting'}`}>
-                          {isActive ? <Spinner /> : icon} {label}
-                        </span>
-                      );
-                    })}
-                  </div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 5, padding: '3px 10px', borderRadius: 20, background: t.accentGlow, border: `1px solid ${t.accent}40`, flexShrink: 0 }}>
+                  <Spinner />
+                  <span style={{ fontSize: 11, fontWeight: 600, color: t.accent }}>Planning…</span>
                 </div>
               )}
-              <div ref={bottomRef} />
-            </div>
 
-            {/* Chat Input */}
-            <div style={{ padding: '16px 24px', borderTop: `1px solid ${t.border}`, background: t.surfaceHi }}>
-              <form onSubmit={handleSend}>
-                <div className="input-wrap" style={{ borderRadius: '24px', padding: '8px 12px 8px 18px' }}>
-                  <input className="input-field" type="text" value={prompt} onChange={e => setPrompt(e.target.value)} disabled={nodeState.isLoading || graphPaused} placeholder={graphPaused ? "Review the plan above before continuing…" : "Describe your dream destination..."} />
-                  <button type="submit" className="btn btn-primary" disabled={nodeState.isLoading || graphPaused || !prompt.trim()} style={{ padding:'10px', borderRadius: '50%' }}>
-                    {nodeState.isLoading ? <Spinner /> : <Icons.Send size={18} />}
-                  </button>
-                </div>
-              </form>
-            </div>
-          </div>
-
-
-          {/* ── RIGHT PANEL: Dynamic Content Cards & HITL ── */}
-          <div className="right-panel" style={{ 
-            flex: panelMode === 'left' ? 'none' : 1, 
-            width: panelMode === 'left' ? '0' : 'auto',
-            opacity: panelMode === 'left' ? 0 : 1,
-            position: 'relative', display: 'flex', flexDirection: 'column', 
-            background: dark ? 'rgba(18, 24, 38, 0.4)' : 'rgba(240, 236, 228, 0.4)',
-            transition: 'all 0.4s cubic-bezier(0.16, 1, 0.3, 1)',
-            overflow: 'hidden'
-          }}>
-            
-            {/* Header Right */}
-            <div style={{ padding: '16px 24px', borderBottom: `1px solid ${t.border}`, display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 16, backdropFilter: 'blur(20px)', height: '65px', minHeight: '65px', position: 'relative', zIndex: 10 }}>
-              
-              <div style={{ display: 'flex', gap: 16, fontSize: 12, fontWeight: 600, color: t.muted, marginRight: 'auto' }}>
-                <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}><span style={{ width: 8, height: 8, borderRadius: '50%', background: kpi.cacheStatus==='Hit' || kpi.cacheStatus==='hit' ? t.green : t.amber }}></span> {kpi.cacheStatus}</span>
-                <span>⏱️ {kpi.cacheTtl}</span>
-              </div>
-
-              {/* Theme & Animation Toggles */}
-              <div style={{ display:'flex', gap:2, background:dark?'rgba(255,255,255,0.05)':'rgba(0,0,0,0.04)', borderRadius:8, padding:3 }}>
-                <button className="btn" onClick={() => setAnimationsOn(!animationsOn)} title="Toggle Animations" style={{ padding:'4px 8px', fontSize:12, borderRadius:6, background: animationsOn ? t.accent : 'transparent', color: animationsOn ? '#ffffff' : t.muted }}>✈️</button>
-                <button className="btn" onClick={() => setLogsOpen(o => !o)} title="Toggle Backend Logs" style={{ padding:'4px 8px', fontSize:12, borderRadius:6, background: logsOpen ? '#0f172a' : 'transparent', color: logsOpen ? '#38bdf8' : t.muted, position:'relative' }}>
+              {/* Controls */}
+              <div style={{ display: 'flex', alignItems: 'center', gap: 1, flexShrink: 0 }}>
+                {/* Logs */}
+                <button className="btn btn-ghost" onClick={() => setLogsOpen(o => !o)} title="Backend logs" style={{ padding: 7, borderRadius: 8, position: 'relative', color: logsOpen ? '#38bdf8' : t.muted, fontSize: 15 }}>
                   🖥
-                  {logLines.length > 0 && <span style={{ position:'absolute', top:1, right:1, width:6, height:6, borderRadius:'50%', background:'#38bdf8', display:'block' }} />}
+                  {logLines.length > 0 && <span style={{ position: 'absolute', top: 5, right: 5, width: 5, height: 5, borderRadius: '50%', background: '#38bdf8' }} />}
                 </button>
-                <div style={{ width: 1, background: t.border, margin: '2px 4px' }} />
-                <button className="btn" onClick={() => setTheme('light')} style={{ padding:'4px 10px', fontSize:11, fontWeight:600, borderRadius:6, background: !dark ? t.accent : 'transparent', color: !dark ? '#ffffff' : t.muted }}>L</button>
-                <button className="btn" onClick={() => setTheme('dark')} style={{ padding:'4px 10px', fontSize:11, fontWeight:600, borderRadius:6, background: dark ? t.accent : 'transparent', color: dark ? '#111622' : t.muted }}>D</button>
-              </div>
 
-              {/* User badge */}
-              {currentUser?.type === 'google' ? (
-                <div ref={userMenuRef} style={{ position:'relative' }}>
-                  <div onClick={() => setUserMenuOpen(o => !o)} style={{ width:32, height:32, borderRadius:'50%', overflow:'hidden', border:`2px solid ${t.accent}`, flexShrink:0, cursor:'pointer' }}>
-                    {currentUser.picture
-                      ? <img src={currentUser.picture} alt="" style={{ width:'100%', height:'100%', objectFit:'cover', display:'block' }} />
-                      : <div style={{ width:'100%', height:'100%', background:t.accent, display:'flex', alignItems:'center', justifyContent:'center', fontSize:13, fontWeight:700, color:'#fff' }}>{currentUser.email?.[0]?.toUpperCase() || 'U'}</div>
-                    }
-                  </div>
-                  {userMenuOpen && (
-                    <div style={{ position:'absolute', top:40, right:0, minWidth:180, background: dark?'#1e2533':'#ffffff', border:`1px solid ${t.border}`, borderRadius:10, boxShadow:'0 8px 24px rgba(0,0,0,0.15)', zIndex:1000, overflow:'hidden' }}>
-                      <div style={{ padding:'12px 16px', borderBottom:`1px solid ${t.border}` }}>
-                        <div style={{ fontSize:12, color:t.muted, overflow:'hidden', textOverflow:'ellipsis', whiteSpace:'nowrap' }}>{currentUser.email}</div>
+                {/* Theme toggle */}
+                <button className="btn btn-ghost" onClick={() => setTheme(dark ? 'light' : 'dark')} title={dark ? 'Switch to light' : 'Switch to dark'} style={{ padding: 7, borderRadius: 8, fontSize: 15, color: t.muted }}>
+                  {dark ? '☀️' : '🌙'}
+                </button>
+
+                {/* More menu */}
+                <div ref={menuRef} style={{ position: 'relative' }}>
+                  <button className="btn btn-ghost" style={{ padding: 7, borderRadius: 8, color: t.muted }} onClick={() => setMenuOpen(v => !v)}>
+                    <Icons.More size={15} />
+                  </button>
+                  {menuOpen && (
+                    <div style={{ position: 'absolute', right: 0, top: 'calc(100% + 8px)', width: 200, background: t.surfaceHi, border: `1px solid ${t.border}`, borderRadius: 14, boxShadow: `0 16px 48px ${dark ? 'rgba(0,0,0,0.55)' : 'rgba(0,0,0,0.12)'}`, overflow: 'hidden', zIndex: 100 }}>
+                      <div className="menu-item" onClick={handleRefresh}>Refresh Session</div>
+                      <div style={{ height: 1, background: t.border }} />
+                      <div className="menu-item" onClick={() => { setAnimationsOn(v => !v); setMenuOpen(false); }}>
+                        {animationsOn ? 'Disable' : 'Enable'} animations ✈️
                       </div>
-                      <button onClick={() => {
-                        setUserMenuOpen(false);
-                        setCurrentUser(null);
-                        setShowSplash(true);
-                        setMessages([]);
-                        setSessions([]);
-                      }} style={{ width:'100%', padding:'10px 16px', background:'transparent', border:'none', cursor:'pointer', textAlign:'left', fontSize:13, fontWeight:500, color:'#ef4444', fontFamily:"'Outfit', sans-serif" }}>
-                        Sign out
-                      </button>
+                      <div style={{ height: 1, background: t.border }} />
+                      <div className="menu-item" onClick={e => handlePrint(e)}>Print itinerary</div>
+                      <div style={{ height: 1, background: t.border }} />
+                      <div className="menu-item menu-danger" onClick={handleReset}>Erase all data</div>
                     </div>
                   )}
                 </div>
-              ) : (
-                <button onClick={() => {
-                  setShowSplash(true);
-                  setCurrentUser(null);
-                  setMessages([]);
-                  setSessions([]);
-                }} title="Back to home" style={{ width:32, height:32, borderRadius:'50%', background: dark?'rgba(255,255,255,0.06)':'rgba(0,0,0,0.06)', border:`1px solid ${t.border}`, cursor:'pointer', display:'flex', alignItems:'center', justifyContent:'center', fontSize:14, color:t.muted }}>
-                  ←
-                </button>
-              )}
-            </div>
 
-            {/* Scrollable Content Right */}
-            <div style={{ flex: 1, overflowY: 'auto', padding: '32px' }}>
-              
-              {/* State 1: Empty Chat -> Show "Get Started" Form */}
-              {!hasStartedChat && (
-                <div className="fade-up" style={{ maxWidth: 800, margin: '0 auto' }}>
-                  <div className="glass" style={{ padding: 24, borderRadius: 20, marginBottom: 16 }}>
-                    <h3 style={{ fontSize: 22, fontWeight: 700, marginBottom: 4, color: t.text }}>Plan a New Journey</h3>
-                    <p style={{ color: t.muted, fontSize: 14, marginBottom: 20 }}>Enter your basic parameters to instantly generate a full itinerary.</p>
-                    
-                    <form onSubmit={handleFormSubmit}>
-                      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px 16px', marginBottom: 20 }}>
-                        <div>
-                          <label style={{ display: 'block', fontSize: 12, fontWeight: 600, color: t.muted, marginBottom: 6 }}>DESTINATION</label>
-                          <input className="form-input" placeholder="e.g. Paris, France" value={formDest} onChange={e => setFormDest(e.target.value)} required />
-                        </div>
-                        <div>
-                          <label style={{ display: 'block', fontSize: 12, fontWeight: 600, color: t.muted, marginBottom: 6 }}>DEPARTURE AIRPORT</label>
-                          <input className="form-input" placeholder="e.g. TLV" value={formAirport} onChange={e => setFormAirport(e.target.value)} required />
-                        </div>
-                        <div>
-                          <label style={{ display: 'block', fontSize: 12, fontWeight: 600, color: t.muted, marginBottom: 6 }}>CITIZENSHIP</label>
-                          <input className="form-input" placeholder="e.g. Israeli" value={formCitizenship} onChange={e => setFormCitizenship(e.target.value)} required />
-                        </div>
-                        <div>
-                          <label style={{ display: 'block', fontSize: 12, fontWeight: 600, color: t.muted, marginBottom: 6 }}>DATES / DURATION</label>
-                          <input className="form-input" placeholder="e.g. Oct 12-18 or '5 Days'" value={formDates} onChange={e => setFormDates(e.target.value)} required />
-                        </div>
-                        
-                        <div>
-                          <label style={{ display: 'block', fontSize: 12, fontWeight: 600, color: t.muted, marginBottom: 6 }}>BUDGET</label>
-                          <input className="form-input" placeholder="e.g. $3000" value={formBudget} onChange={e => setFormBudget(e.target.value)} required />
-                        </div>
-                        <div>
-                          <label style={{ display: 'block', fontSize: 12, fontWeight: 600, color: t.muted, marginBottom: 6 }}>PREFERENCES</label>
-                          <input className="form-input" placeholder="e.g. Museums, Vegan, Hiking" value={formPreferences} onChange={e => setFormPreferences(e.target.value)} />
-                        </div>
+                <div style={{ width: 1, height: 18, background: t.border, margin: '0 6px' }} />
 
-                      </div>
-                      <button type="submit" className="btn btn-primary" style={{ padding: '12px 24px', width: '100%' }}>Generate Itinerary</button>
-                    </form>
-                  </div>
-                </div>
-              )}
-
-              {/* State 2: Active Chat -> Show Dynamic UI Grid */}
-              {hasStartedChat && (
-                <div className="fade-up" style={{ maxWidth: 1000, margin: '0 auto' }}>
-                  
-                  {/* --- HITL APPROVAL SECTION --- */}
-                  {hitlPending && (
-                    <div className="glass fade-up" style={{ padding: '24px', borderRadius: '16px', border: `2px solid ${t.accent}`, marginBottom: '24px', background: dark ? 'rgba(2, 132, 199, 0.08)' : 'rgba(2, 132, 199, 0.04)' }}>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 16 }}>
-                        <div style={{ background: t.accent, color: '#fff', padding: '6px', borderRadius: '50%' }}><Icons.Check size={18} /></div>
-                        <h3 style={{ fontSize: 18, fontWeight: 700, color: t.text, margin: 0 }}>Review Required</h3>
-                      </div>
-                      <p style={{ color: t.muted, fontSize: 14, marginBottom: 20 }}>
-                        The itinerary is ready. Please review the details below. You can approve the plan, request modifications, or cancel.
-                      </p>
-
-                      {agentState?.cache_status?.toLowerCase() === 'hit' && agentState?.cache_matched_query && (
-                        <div style={{ marginBottom: 18, padding: '14px 16px', borderRadius: 16, background: dark ? 'rgba(16, 185, 129, 0.1)' : 'rgba(16, 185, 129, 0.12)', border: `1px solid ${t.green}`, color: t.text }}>
-                          <strong>Cache hit:</strong> Matched query: <span style={{ opacity: 0.9 }}>{agentState.cache_matched_query}</span>
-                        </div>
-                      )}
-
-                      {!showUpdateInput ? (
-                        <div style={{ display: 'flex', gap: '12px' }}>
-                          {!agentState?.over_budget && (
-                            <button className="btn btn-green" onClick={() => handleHitl('approve')} style={{ flex: 1, padding: '12px' }} disabled={nodeState.isLoading}>
-                              Approve
-                            </button>
-                          )}
-                          <button className="btn btn-amber" onClick={() => setShowUpdateInput(true)} style={{ flex: 1, padding: '12px' }} disabled={nodeState.isLoading}>
-                            Update
-                          </button>
-                          <button className="btn btn-red" onClick={() => handleHitl('cancel')} style={{ flex: 1, padding: '12px' }} disabled={nodeState.isLoading}>
-                            Cancel
-                          </button>
-                        </div>
-                      ) : (
-                        <div className="fade-up">
-                          <textarea
-                            className="form-input"
-                            placeholder="What would you like to change? (e.g., 'Switch to a 5-star hotel')"
-                            value={feedback}
-                            onChange={e => setFeedback(e.target.value)}
-                            style={{ minHeight: '80px', resize: 'vertical', marginBottom: '16px', background: t.surfaceHi }}
-                            autoFocus
-                          />
-                          <div style={{ display: 'flex', gap: '12px' }}>
-                            <button className="btn btn-primary" onClick={() => handleHitl('reject')} style={{ flex: 1, padding: '12px' }} disabled={nodeState.isLoading || !feedback.trim()}>
-                              Submit Update
-                            </button>
-                            <button className="btn btn-ghost" onClick={() => setShowUpdateInput(false)} style={{ padding: '12px' }} disabled={nodeState.isLoading}>
-                              Back
-                            </button>
-                          </div>
-                        </div>
-                      )}
+                {/* User avatar */}
+                {currentUser?.type === 'google' ? (
+                  <div ref={userMenuRef} style={{ position: 'relative' }}>
+                    <div
+                      onClick={() => setUserMenuOpen(o => !o)}
+                      style={{ width: 28, height: 28, borderRadius: '50%', overflow: 'hidden', border: `2px solid ${t.border}`, flexShrink: 0, cursor: 'pointer', transition: 'border-color 0.2s' }}
+                      onMouseEnter={e => e.currentTarget.style.borderColor = t.accent}
+                      onMouseLeave={e => e.currentTarget.style.borderColor = t.border}
+                    >
+                      {currentUser.picture
+                        ? <img src={currentUser.picture} alt="" style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }} />
+                        : <div style={{ width: '100%', height: '100%', background: t.accent, display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 11, fontWeight: 700, color: '#fff' }}>{currentUser.email?.[0]?.toUpperCase() || 'U'}</div>}
                     </div>
-                  )}
-                  {/* --- END OF HITL SECTION --- */}
-
-                  {/* --- DAY-BY-DAY TIMELINE (interactive, synced to map) --- */}
-                  {(() => {
-                    const itinerary = agentState?.final_plan?.itinerary || [];
-                    if (!itinerary.length) return null;
-                    return (
-                      <DayItinerary
-                        itinerary={itinerary}
-                        t={t}
-                        dark={dark}
-                        onSelectItem={(item) => {
-                          // Strip the "Check in — " / "Check out — " prefix so the
-                          // name matches the geocoded map pin.
-                          const name = (item.title || '').replace(/^Check (in|out)\s+[—-]\s*/i, '').trim();
-                          setMapHighlight(name);
-                          setActiveCard('map');
-                        }}
-                      />
-                    );
-                  })()}
-
-                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 20 }}>
-                    <h3 style={{ fontSize: 20, fontWeight: 700, color: t.text }}>Itinerary Components</h3>
-                    {criticData && (
-                      <span style={{ padding: '4px 12px', borderRadius: 20, fontSize: 12, fontWeight: 700, background: `${scoreColor(criticData.score)}15`, color: scoreColor(criticData.score), border: `1px solid ${scoreColor(criticData.score)}40` }}>
-                        Critic Score: {criticData.score}/10
-                      </span>
+                    {userMenuOpen && (
+                      <div style={{ position: 'absolute', top: 38, right: 0, minWidth: 200, background: dark ? '#1e2533' : '#ffffff', border: `1px solid ${t.border}`, borderRadius: 14, boxShadow: '0 12px 36px rgba(0,0,0,0.16)', zIndex: 1000, overflow: 'hidden' }}>
+                        <div style={{ padding: '14px 16px', borderBottom: `1px solid ${t.border}` }}>
+                          {currentUser.name && <div style={{ fontSize: 13, fontWeight: 600, color: t.text, marginBottom: 2 }}>{currentUser.name}</div>}
+                          <div style={{ fontSize: 11, color: t.muted, overflow: 'hidden', textOverflow: 'ellipsis' }}>{currentUser.email}</div>
+                        </div>
+                        <button onClick={() => { setUserMenuOpen(false); setCurrentUser(null); setShowSplash(true); setMessages([]); setSessions([]); }} style={{ width: '100%', padding: '11px 16px', background: 'transparent', border: 'none', cursor: 'pointer', textAlign: 'left', fontSize: 13, fontWeight: 500, color: '#ef4444', fontFamily: "'Outfit', sans-serif" }}>Sign out</button>
+                      </div>
                     )}
                   </div>
+                ) : (
+                  <button onClick={() => { setShowSplash(true); setCurrentUser(null); setMessages([]); setSessions([]); }} title="Home" style={{ width: 28, height: 28, borderRadius: '50%', background: dark ? 'rgba(255,255,255,0.06)' : 'rgba(0,0,0,0.06)', border: `1px solid ${t.border}`, cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 14, color: t.muted }}>←</button>
+                )}
+              </div>
+            </div>
 
-                  {/* Cards */}
-                  <div className="dynamic-grid">
-                    {/* Flight Card */}
-                    <div className="dynamic-card" onClick={() => setActiveCard('fetch_flights')}>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 4, color: t.accent }}>
-                        <div style={{ background: t.accentGlow, padding: 6, borderRadius: 8 }}><Icons.Flight size={16} /></div>
-                        <span style={{ fontWeight: 600, fontSize: 14, color: t.text }}>Flights</span>
-                      </div>
-                      <div style={{ fontSize: 12, color: t.muted, lineHeight: 1.4, flex: 1 }}>
-                        Click to view flight pathways and routing structures.
-                      </div>
-                      <div style={{ marginTop: 8, paddingTop: 8, borderTop: `1px solid ${t.border}`, fontSize: 11, fontWeight: 600 }}>
-                        Status: {checkStatus('fetch_flights')}
-                      </div>
+            {/* Messages */}
+            <div ref={messagesScrollRef} onScroll={handleMessagesScroll} style={{ flex: 1, overflowY: 'auto', display: 'flex', flexDirection: 'column', padding: '28px 0' }}>
+              <div style={{ maxWidth: 720, width: '100%', margin: '0 auto', padding: '0 24px', display: 'flex', flexDirection: 'column', gap: 22 }}>
+
+                {/* Onboarding flow */}
+                {!hasStartedChat && messages.length === 0 && obMessages.map((m, i) => (
+                  <div key={i} className="fade-up" style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                    <span style={{ fontSize: 10, fontWeight: 700, color: t.muted, textTransform: 'uppercase', letterSpacing: '0.08em' }}>
+                      {m.role === 'user' ? (currentUser?.name || 'you') : 'marco'}
+                    </span>
+                    <div className={`bubble ${m.role === 'user' ? 'bubble-user' : 'bubble-agent'}`} style={{ maxWidth: '85%', alignSelf: m.role === 'user' ? 'flex-end' : 'flex-start' }}>
+                      {m.content}
                     </div>
+                    {m.role === 'assistant' && i === obMessages.length - 1 && m.chips && (
+                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 4 }}>
+                        {m.chips.map(chip => (
+                          <button key={chip} onClick={() => handleObChip(chip)} className="btn btn-outline" style={{ padding: '7px 16px', fontSize: 13, borderRadius: 20, fontWeight: 500 }}>
+                            {chip}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                ))}
 
-                    {/* Hotel Card */}
-                    <div className="dynamic-card" onClick={() => setActiveCard('fetch_hotels')}>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 4, color: t.amber }}>
-                        <div style={{ background: `${t.amber}22`, padding: 6, borderRadius: 8 }}><Icons.Hotel size={16} /></div>
-                        <span style={{ fontWeight: 600, fontSize: 14, color: t.text }}>Accommodations</span>
-                      </div>
-                      <div style={{ fontSize: 12, color: t.muted, lineHeight: 1.4, flex: 1 }}>
-                        Click to view primary destination nodes and hotel data.
-                      </div>
-                      <div style={{ marginTop: 8, paddingTop: 8, borderTop: `1px solid ${t.border}`, display: 'flex', justifyContent: 'space-between', fontSize: 11, fontWeight: 600 }}>
-                        <span>Status:</span>
-                        <span>{checkStatus('fetch_hotels')}</span>
-                      </div>
+                {/* Backend chat messages */}
+                {(hasStartedChat || messages.length > 0) && messages.map((msg, idx) => (
+                  <div key={idx} className="fade-up" style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                    <span style={{ fontSize: 10, fontWeight: 700, color: t.muted, textTransform: 'lowercase', letterSpacing: '0.08em' }}>
+                      {msg.role === 'user' ? (currentUser?.name?.toLowerCase() || 'guest') : 'marco'}
+                    </span>
+                    <div style={{ maxWidth: msg.role === 'user' ? '85%' : '100%', alignSelf: msg.role === 'user' ? 'flex-end' : 'flex-start' }}>
+                      <MemoizedMessage msg={msg} />
                     </div>
+                  </div>
+                ))}
 
-                    {/* Environment Card */}
-                    <div className="dynamic-card" onClick={() => setActiveCard('fetch_weather')}>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 4, color: t.green }}>
-                        <div style={{ background: `${t.green}22`, padding: 6, borderRadius: 8 }}><Icons.Sun size={16} /></div>
-                        <span style={{ fontWeight: 600, fontSize: 14, color: t.text }}>Environment</span>
-                      </div>
-                      <div style={{ fontSize: 12, color: t.muted, lineHeight: 1.4, flex: 1 }}>
-                        Click to view weather matrix and local events.
-                      </div>
-                      <div style={{ marginTop: 8, paddingTop: 8, borderTop: `1px solid ${t.border}`, fontSize: 11, fontWeight: 600 }}>
-                        Status: {checkStatus('fetch_weather')}
-                      </div>
-                    </div>
-
-                    {/* Map Card */}
-                    {(() => {
-                      const coords = agentState?.web_enrichment?.coordinates || agentState?.final_plan?.web_enrichment?.coordinates;
-                      const dest    = agentState?.trip_context?.destination_city || agentState?.trip_context?.destination_country || 'Destination';
-                      const hotels  = agentState?.final_plan?.hotels || [];
-                      const acts    = agentState?.final_plan?.activities || [];
-                      const airport = agentState?.final_plan?.trip_summary?.origin_airport || '';
-                      const pinCount = hotels.length + acts.length + (airport ? 1 : 0);
-                      if (!coords) return null;
-                      return (
-                        <div className="dynamic-card" onClick={() => setActiveCard('map')} style={{ gridColumn: '1 / -1' }}>
-                          <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 8, color: '#8b5cf6' }}>
-                            <div style={{ background: 'rgba(139,92,246,0.12)', padding: 6, borderRadius: 8 }}><Icons.Map size={16} /></div>
-                            <span style={{ fontWeight: 600, fontSize: 14, color: t.text }}>Destination Map</span>
-                            <span style={{ marginLeft: 'auto', fontSize: 11, color: '#8b5cf6', fontWeight: 600 }}>{dest}</span>
+                {/* Inline plan cards — flights + itinerary */}
+                {(hasStartedChat || messages.length > 0) && agentState.final_plan && !nodeState.isLoading && (() => {
+                  const budget = getBudgetBreakdown(agentState.final_plan, agentState.trip_context);
+                  const trips = budget.trips;
+                  const itinerary = agentState.final_plan.itinerary || [];
+                  const hotels = budget.hotels;
+                  const activities = budget.activities;
+                  if (trips.length === 0 && itinerary.length === 0 && hotels.length === 0) return null;
+                  return (
+                    <div className="fade-up" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+                      {criticData && (
+                        <span style={{ padding: '4px 12px', borderRadius: 20, fontSize: 11, fontWeight: 700, background: `${scoreColor(criticData.score)}15`, color: scoreColor(criticData.score), border: `1px solid ${scoreColor(criticData.score)}40`, alignSelf: 'flex-start' }}>
+                          ★ Quality Score: {criticData.score}/10
+                        </span>
+                      )}
+                      {trips.length > 0 && (
+                        <div className="glass" style={{ padding: '18px 22px', cursor: 'pointer', transition: 'all 0.2s ease' }}
+                          onClick={() => setActiveCard('fetch_flights')}
+                          onMouseEnter={e => { e.currentTarget.style.borderColor = t.accent; e.currentTarget.style.transform = 'translateY(-1px)'; }}
+                          onMouseLeave={e => { e.currentTarget.style.borderColor = ''; e.currentTarget.style.transform = ''; }}
+                        >
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 14 }}>
+                            <div style={{ background: t.accentGlow, padding: 8, borderRadius: 10, color: t.accent }}><Icons.Flight size={16} /></div>
+                            <span style={{ fontWeight: 700, fontSize: 15, color: t.text }}>Flights</span>
+                            <span style={{ marginLeft: 'auto', fontSize: 11, color: t.muted, fontWeight: 500 }}>tap for details →</span>
                           </div>
-                          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 8 }}>
-                            {[['🏨', hotels.length, 'Hotels'], ['🎯', acts.length, 'Attractions'], ['✈️', airport ? 1 : 0, 'Airport']].filter(([,n]) => n > 0).map(([emoji, n, label]) => (
-                              <div key={label} style={{ display: 'flex', alignItems: 'center', gap: 4, padding: '3px 8px', borderRadius: 20, background: 'rgba(255,255,255,0.06)', fontSize: 11, color: t.muted }}>
-                                <span>{emoji}</span><span>{n} {label}</span>
+                          <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                            {trips.map((trip, i) => (
+                              <div key={i} style={{ display: 'flex', alignItems: 'center', gap: 12, padding: '10px 14px', background: dark ? 'rgba(255,255,255,0.03)' : 'rgba(0,0,0,0.02)', borderRadius: 10, border: `1px solid ${t.border}` }}>
+                                <span style={{ fontSize: 18 }}>✈️</span>
+                                <div style={{ flex: 1 }}>
+                                  <div style={{ fontSize: 14, fontWeight: 600, color: t.text }}>{trip.departure_airport || trip.from || '?'} → {trip.destination_airport || trip.to || '?'}</div>
+                                  <div style={{ fontSize: 12, color: t.muted, marginTop: 2 }}>{[trip.airline, trip.date].filter(Boolean).join(' · ')}</div>
+                                </div>
+                                {trip.price != null && <span style={{ fontSize: 14, fontWeight: 700, color: t.green }}>${typeof trip.price === 'number' ? trip.price.toLocaleString() : trip.price}</span>}
                               </div>
                             ))}
                           </div>
-                          <div style={{ marginTop: 4, paddingTop: 8, borderTop: `1px solid ${t.border}`, fontSize: 11, color: t.muted }}>
-                            Click to open interactive map with {pinCount} pins
-                          </div>
                         </div>
-                      );
-                    })()}
+                      )}
+                      {/* ── Budget Breakdown ── */}
+                      {(() => {
+                        const { days, nights, flightCost, hotelCost, activitiesCost: actCost, total } = budget;
+                        if (total < 1) return null;
+                        const segs = [
+                          { label: 'Flights', cost: flightCost, color: '#60a5fa', emoji: '✈️' },
+                          { label: `Hotels${days ? ` (${nights}n)` : ''}`, cost: hotelCost, color: '#f59e0b', emoji: '🏨' },
+                          { label: 'Activities', cost: actCost, color: '#10b981', emoji: '🎯' },
+                        ].filter(s => s.cost > 0);
+                        return (
+                          <div className="glass fade-up" style={{ padding: '18px 22px', border: `1px solid ${budget.overBudget ? t.red : t.border}` }}>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 14 }}>
+                              <span style={{ fontSize: 16 }}>💰</span>
+                              <span style={{ fontWeight: 700, fontSize: 14, color: t.text }}>Budget Breakdown</span>
+                              <span style={{ marginLeft: 'auto', fontWeight: 800, fontSize: 15, color: budget.overBudget ? t.red : t.accent }}>${total.toLocaleString()}</span>
+                            </div>
+                            {budget.overBudget && (
+                              <div style={{ marginBottom: 12, padding: '9px 12px', borderRadius: 10, background: dark ? 'rgba(248,113,113,0.12)' : 'rgba(185,28,28,0.08)', color: t.red, border: `1px solid ${dark ? 'rgba(248,113,113,0.25)' : 'rgba(185,28,28,0.18)'}`, fontSize: 12.5, fontWeight: 700 }}>
+                                Over budget by ${budget.overage.toLocaleString()} · budget ${budget.budget.toLocaleString()}
+                              </div>
+                            )}
+                            {/* Bar */}
+                            <div style={{ display: 'flex', borderRadius: 8, overflow: 'hidden', height: 10, gap: 2, marginBottom: 14 }}>
+                              {segs.map(s => (
+                                <div key={s.label} title={`${s.label}: $${s.cost.toLocaleString()}`} style={{ flex: s.cost / total, background: s.color, minWidth: 4, transition: 'flex 0.4s' }} />
+                              ))}
+                            </div>
+                            {/* Legend */}
+                            <div style={{ display: 'flex', gap: 16, flexWrap: 'wrap' }}>
+                              {segs.map(s => (
+                                <div key={s.label} style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                                  <div style={{ width: 10, height: 10, borderRadius: 3, background: s.color, flexShrink: 0 }} />
+                                  <span style={{ fontSize: 12, color: t.muted }}>{s.emoji} {s.label}</span>
+                                  <span style={{ fontSize: 12, fontWeight: 700, color: t.text }}>${s.cost.toLocaleString()}</span>
+                                  <span style={{ fontSize: 11, color: t.muted }}>({Math.round((s.cost / total) * 100)}%)</span>
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                        );
+                      })()}
 
+                      {itinerary.length > 0 && (
+                        <DayItinerary
+                          itinerary={itinerary}
+                          t={t}
+                          dark={dark}
+                          onSelectItem={(item) => {
+                            const name = (item.title || '').replace(/^Check (in|out)\s+[—-]\s*/i, '').trim();
+                            setMapHighlight(name);
+                          }}
+                          onDayChange={(day) => {
+                            const dayObj = itinerary.find(d => d.day === day);
+                            if (!dayObj) return;
+                            const names = dayObj.items
+                              .filter(item => ['activity', 'checkin', 'checkout', 'event'].includes(item.type))
+                              .map(item => item.title.replace(/^Check (in|out)\s+[—-]\s*/i, '').trim())
+                              .filter(Boolean);
+                            setSelectedDay(names.length ? names : null);
+                          }}
+                        />
+                      )}
+                      {itinerary.length === 0 && (hotels.length > 0 || activities.length > 0) && (
+                        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                          {hotels.length > 0 && <span className="npill npill-done">🏨 {hotels.length} Hotels</span>}
+                          {activities.length > 0 && <span className="npill npill-done">🎯 {activities.length} Activities</span>}
+                          <button className="btn btn-outline" style={{ padding: '4px 12px', fontSize: 12, borderRadius: 20 }} onClick={() => setActiveCard('fetch_hotels')}>View Details</button>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
+
+                {/* ── Inline Map Card ── */}
+                {(() => {
+                  const coords = agentState?.web_enrichment?.coordinates || agentState?.final_plan?.web_enrichment?.coordinates;
+                  const dest = agentState?.trip_context?.destination_city || agentState?.trip_context?.destination_country || '';
+                  if ((!coords && !dest) || (!hasStartedChat && messages.length === 0)) return null;
+                  const hotels = agentState?.final_plan?.hotels || [];
+                  const acts = agentState?.final_plan?.activities || [];
+                  const airport = agentState?.final_plan?.trip_summary?.origin_airport || '';
+                  const googleUrl = coords
+                    ? `https://www.google.com/maps/search/${encodeURIComponent(dest)}/@${coords.lat},${coords.lng},14z`
+                    : `https://www.google.com/maps/search/${encodeURIComponent(dest)}`;
+                  return (
+                    <div className="fade-up" style={{ borderRadius: 18, overflow: 'hidden', border: `1px solid ${t.border}`, background: t.surface, boxShadow: `0 4px 20px ${dark ? 'rgba(0,0,0,0.3)' : 'rgba(0,0,0,0.06)'}` }}>
+                      <div style={{ padding: '12px 16px', display: 'flex', alignItems: 'center', gap: 8, borderBottom: `1px solid ${t.border}` }}>
+                        <span style={{ fontSize: 14 }}>📍</span>
+                        <span style={{ fontSize: 13.5, fontWeight: 700, color: t.text, flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{dest}</span>
+                        <a href={googleUrl} target="_blank" rel="noopener noreferrer" style={{ fontSize: 11, color: t.accent, textDecoration: 'none', fontWeight: 600, padding: '4px 10px', borderRadius: 20, background: t.accentGlow, flexShrink: 0 }}>
+                          Maps ↗
+                        </a>
+                        <button
+                          onClick={() => setMapExpanded(true)}
+                          title="Expand map"
+                          style={{ padding: 6, borderRadius: 8, background: dark ? 'rgba(255,255,255,0.06)' : 'rgba(0,0,0,0.05)', border: 'none', cursor: 'pointer', color: t.muted, display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}
+                          onMouseEnter={e => { e.currentTarget.style.color = t.text; e.currentTarget.style.background = dark ? 'rgba(255,255,255,0.1)' : 'rgba(0,0,0,0.08)'; }}
+                          onMouseLeave={e => { e.currentTarget.style.color = t.muted; e.currentTarget.style.background = dark ? 'rgba(255,255,255,0.06)' : 'rgba(0,0,0,0.05)'; }}
+                        >
+                          <Icons.Expand size={14} />
+                        </button>
+                      </div>
+                      <div style={{ height: 340, cursor: 'crosshair' }}>
+                        <TravelMap
+                          coords={coords}
+                          hotels={hotels}
+                          activities={acts}
+                          destinationCity={dest}
+                          originAirport={airport}
+                          isDark={dark}
+                          highlightName={mapHighlight}
+                          focusNames={selectedDay}
+                        />
+                      </div>
+                    </div>
+                  );
+                })()}
+
+                {/* HITL inline */}
+                {(hasStartedChat || messages.length > 0) && hitlPending && (
+                  <div className="glass fade-up" style={{ padding: '22px 24px', border: `2px solid ${t.accent}`, background: dark ? 'rgba(2, 132, 199, 0.08)' : 'rgba(2, 132, 199, 0.04)' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 12 }}>
+                      <div style={{ background: t.accent, color: dark ? '#111622' : '#fff', padding: 7, borderRadius: 8 }}><Icons.Check size={15} /></div>
+                      <h3 style={{ fontSize: 15, fontWeight: 700, color: t.text, margin: 0 }}>Review Required</h3>
+                    </div>
+                    <p style={{ color: t.muted, fontSize: 13.5, marginBottom: 16, lineHeight: 1.5 }}>Your itinerary is ready. Please approve, request changes, or cancel.</p>
+                    {agentState?.cache_status?.toLowerCase() === 'hit' && agentState?.cache_matched_query && (
+                      <div style={{ marginBottom: 14, padding: '10px 14px', borderRadius: 10, background: dark ? 'rgba(16,185,129,0.1)' : 'rgba(16,185,129,0.12)', border: `1px solid ${t.green}`, color: t.text, fontSize: 13 }}>
+                        <strong>Cache hit:</strong> {agentState.cache_matched_query}
+                      </div>
+                    )}
+                    {!showUpdateInput ? (
+                      <div style={{ display: 'flex', gap: 10 }}>
+                        {!(agentState?.over_budget || getBudgetBreakdown(agentState.final_plan, agentState.trip_context).overBudget) && (
+                          <button className="btn btn-green" onClick={() => handleHitl('approve')} style={{ flex: 1, padding: '11px' }} disabled={nodeState.isLoading}>✅ Approve</button>
+                        )}
+                        <button className="btn btn-amber" onClick={() => setShowUpdateInput(true)} style={{ flex: 1, padding: '11px' }} disabled={nodeState.isLoading}>✏️ Update</button>
+                        <button className="btn btn-red" onClick={() => handleHitl('cancel')} style={{ flex: 1, padding: '11px' }} disabled={nodeState.isLoading}>✕ Cancel</button>
+                      </div>
+                    ) : (
+                      <div className="fade-up">
+                        <textarea className="form-input" placeholder="What would you like to change? (e.g. 'Switch to a 5-star hotel near the center')" value={feedback} onChange={e => setFeedback(e.target.value)} style={{ minHeight: '80px', resize: 'vertical', marginBottom: 12, background: t.surfaceHi }} autoFocus />
+                        <div style={{ display: 'flex', gap: 10 }}>
+                          <button className="btn btn-primary" onClick={() => handleHitl('reject')} style={{ flex: 1, padding: '11px' }} disabled={nodeState.isLoading || !feedback.trim()}>Submit Update</button>
+                          <button className="btn btn-ghost" onClick={() => setShowUpdateInput(false)} style={{ padding: '11px 16px' }} disabled={nodeState.isLoading}>Back</button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* Loading indicator */}
+                {nodeState.isLoading && (
+                  <div className="fade-up" style={{ padding: '18px 22px', background: t.surface, borderRadius: 16, border: `1px solid ${t.border}` }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, fontWeight: 600, color: t.accent, marginBottom: 14 }}>
+                      <Spinner /> Orchestrating your itinerary...
+                    </div>
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+                      {Object.keys(NODE_LABELS).filter(node => nodeState.active.includes(node) || nodeState.completed.includes(node)).map(node => {
+                        const isActive = nodeState.active.includes(node);
+                        const isDone = nodeState.completed.includes(node) && !isActive;
+                        const { icon, label } = NODE_LABELS[node];
+                        return (
+                          <span key={node} className={`npill ${isActive ? 'npill-active' : isDone ? 'npill-done' : 'npill-waiting'}`}>
+                            {isActive ? <Spinner /> : icon} {label}
+                          </span>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                {/* Another trip? prompt */}
+                {showNextTrip && (
+                  <div className="fade-up" style={{ padding: '20px 22px', background: t.surface, borderRadius: 18, border: `1px solid ${t.border}` }}>
+                    <p style={{ fontSize: 14.5, color: t.text, marginBottom: 14, lineHeight: 1.6 }}>
+                      🌍 Want to plan another trip?
+                    </p>
+                    <div style={{ display: 'flex', gap: 10 }}>
+                      <button className="btn btn-primary" style={{ padding: '10px 22px', borderRadius: 20, fontSize: 13 }} onClick={() => {
+                        handleNewPlan();
+                      }}>
+                        Yes, let's go! ✈️
+                      </button>
+                      <button className="btn btn-ghost" style={{ padding: '10px 22px', borderRadius: 20, fontSize: 13, border: `1px solid ${t.border}` }} onClick={() => setShowNextTrip(false)}>
+                        No thanks
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                <div ref={bottomRef} />
+              </div>
+            </div>
+
+            {/* Chat input */}
+            <div style={{ borderTop: `1px solid ${t.border}`, padding: '14px 24px', background: dark ? 'rgba(10, 15, 24, 0.6)' : 'rgba(250, 248, 245, 0.6)', backdropFilter: 'blur(20px)', flexShrink: 0 }}>
+              <div style={{ maxWidth: 720, margin: '0 auto' }}>
+                <form onSubmit={(!hasStartedChat && messages.length === 0 && obStep < ONBOARDING_STEPS.length) ? handleObSubmit : handleSend}>
+                  <div className="input-wrap" style={{ borderRadius: 28, padding: '8px 8px 8px 20px', boxShadow: `0 2px 12px ${t.accentGlow}` }}>
+                    <input
+                      className="input-field"
+                      type="text"
+                      value={prompt}
+                      onChange={e => setPrompt(e.target.value)}
+                      disabled={nodeState.isLoading || (graphPaused && (hasStartedChat || messages.length > 0))}
+                      placeholder={
+                        graphPaused && (hasStartedChat || messages.length > 0) ? 'Review the plan above before continuing…' :
+                        (!hasStartedChat && messages.length === 0 && obStep < ONBOARDING_STEPS.length) ? (ONBOARDING_STEPS[obStep]?.placeholder || 'Type your answer...') :
+                        'Ask anything about your trip...'
+                      }
+                    />
+                    <button type="submit" className="btn btn-primary" disabled={nodeState.isLoading || (graphPaused && (hasStartedChat || messages.length > 0)) || !prompt.trim()} style={{ padding: '10px 14px', borderRadius: 20, minWidth: 44 }}>
+                      {nodeState.isLoading ? <Spinner /> : <Icons.Send size={16} />}
+                    </button>
+                  </div>
+                </form>
+              </div>
+            </div>
+          </div>
+
+          {/* ── Map Expanded Modal (global, fixed) ── */}
+          {mapExpanded && (() => {
+            const coords = agentState?.web_enrichment?.coordinates || agentState?.final_plan?.web_enrichment?.coordinates;
+            const dest = agentState?.trip_context?.destination_city || agentState?.trip_context?.destination_country || '';
+            const hotels = agentState?.final_plan?.hotels || [];
+            const acts = agentState?.final_plan?.activities || [];
+            const airport = agentState?.final_plan?.trip_summary?.origin_airport || '';
+            const googleUrl = coords
+              ? `https://www.google.com/maps/search/${encodeURIComponent(dest)}/@${coords.lat},${coords.lng},14z`
+              : `https://www.google.com/maps/search/${encodeURIComponent(dest)}`;
+            return (
+              <div
+                className="fade-up"
+                style={{ position: 'fixed', inset: 0, zIndex: 300, background: 'rgba(0,0,0,0.72)', backdropFilter: 'blur(14px)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 40 }}
+                onClick={() => setMapExpanded(false)}
+              >
+                <div
+                  style={{ width: '100%', maxWidth: 920, height: '82vh', background: t.surfaceHi, border: `1px solid ${t.borderHi}`, borderRadius: 22, overflow: 'hidden', display: 'flex', flexDirection: 'column', boxShadow: '0 40px 100px rgba(0,0,0,0.55)' }}
+                  onClick={e => e.stopPropagation()}
+                >
+                  <div style={{ height: 54, display: 'flex', alignItems: 'center', padding: '0 14px 0 20px', borderBottom: `1px solid ${t.border}`, gap: 10, flexShrink: 0 }}>
+                    <span style={{ fontSize: 15 }}>📍</span>
+                    <span style={{ fontSize: 15, fontWeight: 700, color: t.text, flex: 1, letterSpacing: '-0.01em' }}>{dest}</span>
+                    <a href={googleUrl} target="_blank" rel="noopener noreferrer" style={{ fontSize: 12, color: t.accent, textDecoration: 'none', fontWeight: 600, padding: '5px 12px', borderRadius: 20, background: t.accentGlow }}>
+                      Open in Google Maps ↗
+                    </a>
+                    <button
+                      onClick={() => setMapExpanded(false)}
+                      style={{ padding: 8, borderRadius: 10, background: dark ? 'rgba(255,255,255,0.07)' : 'rgba(0,0,0,0.06)', border: 'none', cursor: 'pointer', color: t.muted, display: 'flex', alignItems: 'center', justifyContent: 'center' }}
+                    >
+                      <Icons.X size={16} />
+                    </button>
+                  </div>
+                  <div style={{ flex: 1, overflow: 'hidden', minHeight: 0 }}>
+                    <TravelMap
+                      coords={coords}
+                      hotels={hotels}
+                      activities={acts}
+                      destinationCity={dest}
+                      originAirport={airport}
+                      isDark={dark}
+                      highlightName={mapHighlight}
+                      focusNames={selectedDay}
+                    />
                   </div>
                 </div>
-              )}
+              </div>
+            );
+          })()}
 
-            </div>
-            
-            {/* ── CARD DETAILS MODAL ── */}
-            {activeCard && (
-              <div className="fade-up" style={{
-                position: 'absolute', top: 0, left: 0, right: 0, bottom: 0,
-                background: dark ? 'rgba(10, 15, 24, 0.85)' : 'rgba(250, 248, 245, 0.85)',
-                backdropFilter: 'blur(12px)', zIndex: 110,
-                display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 40
+          {/* ── Card Detail Modal ── */}
+          {activeCard && (
+            <div className="fade-up" style={{
+              position: 'absolute', top: 0, left: 0, right: 0, bottom: 0,
+              background: dark ? 'rgba(10, 15, 24, 0.88)' : 'rgba(250, 248, 245, 0.88)',
+              backdropFilter: 'blur(14px)', zIndex: 110,
+              display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 40
+            }}>
+              <div style={{
+                background: t.surfaceHi, border: `1px solid ${t.borderHi}`, borderRadius: 24,
+                padding: '32px 32px 40px', maxWidth: 650, width: '100%', maxHeight: '85vh', overflowY: 'auto',
+                boxShadow: `0 24px 60px ${dark ? 'rgba(0,0,0,0.6)' : 'rgba(0,0,0,0.1)'}`, position: 'relative'
               }}>
-                <div style={{
-                  background: t.surfaceHi, border: `1px solid ${t.borderHi}`, borderRadius: 24,
-                  padding: '32px 32px 40px', maxWidth: 650, width: '100%', maxHeight: '85vh', overflowY: 'auto',
-                  boxShadow: `0 24px 60px ${dark?'rgba(0,0,0,0.6)':'rgba(0,0,0,0.1)'}`, position: 'relative'
-                }}>
-                  <button onClick={() => { setActiveCard(null); setMapHighlight(null); }} style={{ position: 'absolute', top: 24, right: 24, background: dark?'rgba(255,255,255,0.05)':'rgba(0,0,0,0.05)', border: 'none', color: t.muted, cursor: 'pointer', padding: 8, borderRadius: '50%', display: 'flex', alignItems: 'center', justifyContent: 'center', transition: 'all 0.2s' }} onMouseEnter={e => e.currentTarget.style.background = dark?'rgba(255,255,255,0.1)':'rgba(0,0,0,0.1)'} onMouseLeave={e => e.currentTarget.style.background = dark?'rgba(255,255,255,0.05)':'rgba(0,0,0,0.05)'}>
-                    <Icons.X size={18} />
-                  </button>
-                  
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 24 }}>
-                    <div style={{
-                      background: activeCard === 'fetch_flights' ? t.accentGlow : activeCard === 'fetch_hotels' ? `${t.amber}22` : activeCard === 'map' ? 'rgba(139,92,246,0.12)' : `${t.green}22`,
-                      color: activeCard === 'fetch_flights' ? t.accent : activeCard === 'fetch_hotels' ? t.amber : activeCard === 'map' ? '#8b5cf6' : t.green,
-                      padding: 10, borderRadius: 12
-                    }}>
-                       {activeCard === 'fetch_flights' ? <Icons.Flight size={24} /> : activeCard === 'fetch_hotels' ? <Icons.Hotel size={24} /> : activeCard === 'map' ? <Icons.Map size={24} /> : <Icons.Sun size={24} />}
-                    </div>
-                    <h2 style={{ fontSize: 24, fontWeight: 700, color: t.text, margin: 0 }}>
-                      {{ fetch_flights: 'Flights', fetch_hotels: 'Accommodations', fetch_weather: 'Environment & Weather', map: 'Destination Map' }[activeCard] || activeCard} Details
-                    </h2>
+                <button onClick={() => { setActiveCard(null); setMapHighlight(null); }} style={{ position: 'absolute', top: 24, right: 24, background: dark ? 'rgba(255,255,255,0.05)' : 'rgba(0,0,0,0.05)', border: 'none', color: t.muted, cursor: 'pointer', padding: 8, borderRadius: '50%', display: 'flex', alignItems: 'center', justifyContent: 'center', transition: 'all 0.2s' }} onMouseEnter={e => e.currentTarget.style.background = dark ? 'rgba(255,255,255,0.1)' : 'rgba(0,0,0,0.1)'} onMouseLeave={e => e.currentTarget.style.background = dark ? 'rgba(255,255,255,0.05)' : 'rgba(0,0,0,0.05)'}>
+                  <Icons.X size={18} />
+                </button>
+
+                <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 24 }}>
+                  <div style={{
+                    background: activeCard === 'fetch_flights' ? t.accentGlow : activeCard === 'fetch_hotels' ? `${t.amber}22` : `${t.green}22`,
+                    color: activeCard === 'fetch_flights' ? t.accent : activeCard === 'fetch_hotels' ? t.amber : t.green,
+                    padding: 10, borderRadius: 12
+                  }}>
+                     {activeCard === 'fetch_flights' ? <Icons.Flight size={24} /> : activeCard === 'fetch_hotels' ? <Icons.Hotel size={24} /> : <Icons.Sun size={24} />}
                   </div>
+                  <h2 style={{ fontSize: 24, fontWeight: 700, color: t.text, margin: 0 }}>
+                    {{ fetch_flights: 'Flights', fetch_hotels: 'Accommodations', fetch_weather: 'Environment & Weather' }[activeCard] || activeCard} Details
+                  </h2>
+                </div>
+                <div style={{ color: t.text, fontSize: 14, lineHeight: 1.7 }}>
+                  {(() => {
+                    const isCacheHit = agentState?.cache_status && agentState.cache_status.toLowerCase() === 'hit';
+                    const cacheAnswer = agentState?.cache_answer;
+                    let rawData = agentState?.planner_task_results?.[activeCard]
+                      || agentState?.final_plan?.[activeCard]
+                      || agentState?.planner_structured_results?.[activeCard]
+                      || (activeCard === 'fetch_weather' ? agentState?.trip_context : null);
 
-                  {/* ── Map Modal Content ── */}
-                  {activeCard === 'map' && (() => {
-                    const coords  = agentState?.web_enrichment?.coordinates || agentState?.final_plan?.web_enrichment?.coordinates;
-                    const dest    = agentState?.trip_context?.destination_city || agentState?.trip_context?.destination_country || 'Destination';
-                    const hotels  = agentState?.final_plan?.hotels || [];
-                    const acts    = agentState?.final_plan?.activities || [];
-                    const airport = agentState?.final_plan?.trip_summary?.origin_airport || '';
-                    const googleUrl = coords
-                      ? `https://www.google.com/maps/search/${encodeURIComponent(dest)}/@${coords.lat},${coords.lng},14z`
-                      : `https://www.google.com/maps/search/${encodeURIComponent(dest)}`;
-                    if (!coords && (!dest || dest === 'Destination')) return null;
-                    return (
-                      <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-                        <div style={{ height: 420 }}>
-                          <TravelMap
-                            coords={coords}
-                            hotels={hotels}
-                            activities={acts}
-                            destinationCity={dest}
-                            originAirport={airport}
-                            isDark={true}
-                            highlightName={mapHighlight}
-                          />
-                        </div>
-                        {googleUrl && (
-                          <a href={googleUrl} target="_blank" rel="noopener noreferrer" style={{
-                            display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8,
-                            padding: '12px 20px', background: '#4285F4', color: '#fff',
-                            borderRadius: 12, fontWeight: 600, fontSize: 14, textDecoration: 'none',
-                            transition: 'opacity 0.2s', flexShrink: 0,
-                          }}
-                            onMouseEnter={e => e.currentTarget.style.opacity = '0.85'}
-                            onMouseLeave={e => e.currentTarget.style.opacity = '1'}
-                          >
-                            <Icons.Map size={16} />
-                            Open in Google Maps
-                          </a>
-                        )}
-                      </div>
-                    );
-                  })()}
+                    const extractCacheSection = (text, card) => {
+                      const labels = {
+                        fetch_flights: ['flights', 'flight', 'airfare', 'טיסות', 'טיסה', 'aviation', 'airline', 'depart', 'return'],
+                        fetch_hotels: ['hotels', 'hotel', 'accommodations', 'stay', 'lodging', 'מלונות', 'מלון', 'לינה'],
+                        fetch_weather: ['weather', 'climate', 'forecast', 'environment', 'context', 'סביבה', 'מזג אוויר', 'activities', 'experience', 'restaurants', 'transport', 'events', 'attractions', 'itinerary', 'plan', 'budget']
+                      };
 
-                  <div style={{ color: t.text, fontSize: 14, lineHeight: 1.7 }}>
-                    {(() => {
-                      if (activeCard === 'map') return null;  // map renders its own content above
-                      const isCacheHit = agentState?.cache_status && agentState.cache_status.toLowerCase() === 'hit';
-                      const cacheAnswer = agentState?.cache_answer;
-                      let rawData = agentState?.planner_task_results?.[activeCard] 
-                        || agentState?.final_plan?.[activeCard] 
-                        || agentState?.planner_structured_results?.[activeCard]
-                        || (activeCard === 'fetch_weather' ? agentState?.trip_context : null);
+                      const target = labels[card] || [];
+                      const lines = String(text).split(/\r?\n/);
+                      let capturing = false;
+                      let buffer = [];
+                      let captureMode = null;
+                      let captureLevel = 0;
 
-                      const extractCacheSection = (text, card) => {
-                        const labels = {
-                          fetch_flights: ['flights', 'flight', 'airfare', 'טיסות', 'טיסה', 'aviation', 'airline', 'depart', 'return'],
-                          fetch_hotels: ['hotels', 'hotel', 'accommodations', 'stay', 'lodging', 'מלונות', 'מלון', 'לינה'],
-                          fetch_weather: ['weather', 'climate', 'forecast', 'environment', 'context', 'סביבה', 'מזג אוויר', 'activities', 'experience', 'restaurants', 'transport', 'events', 'attractions', 'itinerary', 'plan', 'budget']
-                        };
-                        
-                        const target = labels[card] || [];
-                        const lines = String(text).split(/\r?\n/);
-                        let capturing = false;
-                        let buffer = [];
-                        let captureMode = null;
-                        let captureLevel = 0;
+                      for (let i = 0; i < lines.length; i++) {
+                        const line = lines[i];
 
+                        const headingMatch = line.match(/^(#{1,6})\s+(.*)$/);
+                        if (headingMatch) {
+                          const level = headingMatch[1].length;
+                          const title = headingMatch[2].toLowerCase();
+
+                          if (target.some(lbl => title.includes(lbl))) {
+                            capturing = true;
+                            captureMode = 'header';
+                            captureLevel = level;
+                            buffer = [];
+                            continue;
+                          } else if (capturing && captureMode === 'header' && level <= captureLevel) {
+                            break;
+                          } else if (capturing && captureMode === 'bold') {
+                            break;
+                          }
+                        }
+
+                        const boldMatch = line.match(/^\s*[-*]?\s*\*\*([^*]+)\*\*\s*:?/);
+                        if (boldMatch && !headingMatch) {
+                          const boldText = boldMatch[1].toLowerCase();
+
+                          if (!capturing && target.some(lbl => boldText.includes(lbl))) {
+                            capturing = true;
+                            captureMode = 'bold';
+                            buffer = [];
+                          } else if (capturing && captureMode === 'bold') {
+                            if (!target.some(lbl => boldText.includes(lbl))) {
+                              break;
+                            }
+                          }
+                        }
+
+                        if (capturing) {
+                          buffer.push(line);
+                        }
+                      }
+
+                      if (buffer.length === 0) {
                         for (let i = 0; i < lines.length; i++) {
-                          const line = lines[i];
-                          
-                          const headingMatch = line.match(/^(#{1,6})\s+(.*)$/);
-                          if (headingMatch) {
-                            const level = headingMatch[1].length;
-                            const title = headingMatch[2].toLowerCase();
-                            
-                            if (target.some(lbl => title.includes(lbl))) {
-                              capturing = true;
-                              captureMode = 'header';
-                              captureLevel = level;
-                              buffer = []; 
-                              continue; 
-                            } else if (capturing && captureMode === 'header' && level <= captureLevel) {
-                              break;
-                            } else if (capturing && captureMode === 'bold') {
-                              break;
+                          const normalized = lines[i].toLowerCase();
+                          if (target.some(lbl => normalized.includes(lbl))) {
+                            for (let j = i; j < lines.length; j++) {
+                              if (lines[j].trim() === '' && lines[j+1] && lines[j+1].trim() === '') break;
+                              buffer.push(lines[j]);
                             }
+                            break;
                           }
-
-                          const boldMatch = line.match(/^\s*[-*]?\s*\*\*([^*]+)\*\*\s*:?/);
-                          if (boldMatch && !headingMatch) {
-                            const boldText = boldMatch[1].toLowerCase();
-                            
-                            if (!capturing && target.some(lbl => boldText.includes(lbl))) {
-                              capturing = true;
-                              captureMode = 'bold';
-                              buffer = [];
-                            } else if (capturing && captureMode === 'bold') {
-                              if (!target.some(lbl => boldText.includes(lbl))) {
-                                break; 
-                              }
-                            }
-                          }
-
-                          if (capturing) {
-                            buffer.push(line);
-                          }
-                        }
-
-                        if (buffer.length === 0) {
-                          for (let i = 0; i < lines.length; i++) {
-                            const normalized = lines[i].toLowerCase();
-                            if (target.some(lbl => normalized.includes(lbl))) {
-                              for (let j = i; j < lines.length; j++) {
-                                if (lines[j].trim() === '' && lines[j+1] && lines[j+1].trim() === '') break;
-                                buffer.push(lines[j]);
-                              }
-                              break;
-                            }
-                          }
-                        }
-
-                        if (buffer.length > 0) return buffer.join('\n').trim();
-                        return null;
-                      };
-
-                      if (!rawData && isCacheHit && typeof cacheAnswer === 'string') {
-                        rawData = extractCacheSection(cacheAnswer, activeCard);
-                      }
-
-                      if (!rawData) return <div style={{ padding: 20, textAlign: 'center', color: t.muted, background: t.surface, borderRadius: 16, border: `1px dashed ${t.border}` }}>No detailed information available yet.</div>;
-
-                      // --- 🌟 מנוע העיצוב החדש והסקסי למאמרים (Cache Hits) 🌟 ---
-                      const renderCacheString = (text) => {
-                        const lines = text.split('\n');
-                        const elements = [];
-                        let listBuffer = [];
-
-                        const flushList = () => {
-                          if (listBuffer.length > 0) {
-                            elements.push(
-                              <div className="sexy-list" key={`list-${elements.length}`} style={{ marginBottom: '16px' }}>
-                                {listBuffer.map((item, idx) => {
-                                  const parts = item.split(/(\*\*.*?\*\*|\$\d+(?:\.\d{2})?(?:\/night)?)/g);
-                                  return (
-                                    <div key={idx} className="sexy-list-item">
-                                      <span className="sexy-list-item-title">
-                                        {parts.map((part, pIdx) => {
-                                          if (part.startsWith('$')) return <span key={pIdx} style={{color: t.green, fontWeight: 800}}>{part}</span>;
-                                          if (part.startsWith('**') && part.endsWith('**')) return <strong key={pIdx} style={{color: t.text, fontWeight: 700}}>{part.slice(2, -2)}</strong>;
-                                          return part;
-                                        })}
-                                      </span>
-                                    </div>
-                                  );
-                                })}
-                              </div>
-                            );
-                            listBuffer = [];
-                          }
-                        };
-
-                        lines.forEach((line, index) => {
-                          const trimmed = line.trim();
-                          if (!trimmed) {
-                            flushList();
-                            return;
-                          }
-
-                          // זיהוי רשימות
-                          if (trimmed.match(/^[-*]\s+/) || trimmed.match(/^\d+\.\s+/)) {
-                            listBuffer.push(trimmed.replace(/^[-*]\s+/, '').replace(/^\d+\.\s+/, ''));
-                          } else {
-                            flushList();
-                            if (trimmed.startsWith('### ')) {
-                              elements.push(<h3 key={index} style={{ fontSize: 16, fontWeight: 600, margin: '16px 0 8px', color: t.text }}>{trimmed.replace(/^###\s+/, '').replace(/\*\*/g, '')}</h3>);
-                            } else if (trimmed.startsWith('## ')) {
-                              elements.push(<h2 key={index} style={{ fontSize: 18, fontWeight: 700, margin: '20px 0 10px', color: t.accent }}>{trimmed.replace(/^##\s+/, '').replace(/\*\*/g, '')}</h2>);
-                            } else if (trimmed.startsWith('# ')) {
-                              elements.push(<h1 key={index} style={{ fontSize: 22, fontWeight: 800, margin: '24px 0 12px', color: t.text }}>{trimmed.replace(/^#\s+/, '').replace(/\*\*/g, '')}</h1>);
-                            } else {
-                              if (trimmed.match(/^\*\*.*?\*\*\s*$/) || trimmed.match(/^\*\*.*?\*\*:/)) {
-                                  elements.push(<div key={index} style={{ fontSize: 15, fontWeight: 700, margin: '16px 0 6px', color: t.accent }}>{trimmed.replace(/\*\*/g, '')}</div>);
-                              } else {
-                                  elements.push(<div key={index} style={{ fontSize: 14.5, color: t.text, lineHeight: 1.6, marginBottom: '8px' }}>
-                                    {trimmed.split(/(\*\*.*?\*\*|\$\d+(?:\.\d{2})?(?:\/night)?)/g).map((part, pIdx) => {
-                                      if (part.startsWith('$')) return <span key={pIdx} style={{color: t.green, fontWeight: 800}}>{part}</span>;
-                                      if (part.startsWith('**') && part.endsWith('**')) return <strong key={pIdx} style={{color: t.text}}>{part.slice(2, -2)}</strong>;
-                                      return part;
-                                    })}
-                                  </div>);
-                              }
-                            }
-                          }
-                        });
-                        flushList();
-                        return <>{elements}</>;
-                      };
-                      // --------------------------------------------------------
-
-                      let data = rawData;
-                      
-                      // כאן אנחנו משתמשים במנוע החדש שלנו לטקסט!
-                      if (typeof rawData === 'string') {
-                        try { 
-                          data = JSON.parse(rawData); 
-                        } catch (e) {
-                          // אם זה טקסט רגיל (ולא JSON נקי) -> הפעל את העיצוב המודרני:
-                          return <div className="cache-modal-md">{renderCacheString(rawData)}</div>;
                         }
                       }
 
-                      // פונקציה שהופכת רשימות של טקסט ל"כרטיסיות" מתוך JSON נקי (Miss)
-                      const renderValue = (k, v) => {
-                        if (v === null || v === undefined || String(v).trim() === '') {
-                          return <span style={{ color: t.muted, opacity: 0.5 }}>—</span>;
-                        }
-                        if (k.toLowerCase() === 'price' && typeof v === 'number') {
-                          return <span style={{ color: t.green, fontWeight: 700 }}>${v}</span>;
-                        }
-                        if (typeof v === 'object') return JSON.stringify(v);
-                        
-                        const strVal = String(v).trim();
-                        
-                        // בדיקה אם הטקסט מכיל רשימה (נקודות, מקפים וכו')
-                        if (strVal.includes('\n- ') || strVal.includes('\n* ') || strVal.startsWith('- ') || strVal.startsWith('* ')) {
-                          const lines = strVal.split('\n').filter(l => l.trim());
-                          return (
-                            <div className="sexy-list">
-                              {lines.map((line, idx) => {
-                                const cleanLine = line.replace(/^[-*]\s*/, '').trim();
-                                if (!cleanLine) return null;
-                                
-                                const parts = cleanLine.split(/(\$\d+(?:\.\d{2})?(?:\/night)?)/);
-                                
+                      if (buffer.length > 0) return buffer.join('\n').trim();
+                      return null;
+                    };
+
+                    if (!rawData && isCacheHit && typeof cacheAnswer === 'string') {
+                      rawData = extractCacheSection(cacheAnswer, activeCard);
+                    }
+
+                    if (!rawData) return <div style={{ padding: 20, textAlign: 'center', color: t.muted, background: t.surface, borderRadius: 16, border: `1px dashed ${t.border}` }}>No detailed information available yet.</div>;
+
+                    // --- 🌟 מנוע העיצוב החדש והסקסי למאמרים (Cache Hits) 🌟 ---
+                    const renderCacheString = (text) => {
+                      const lines = text.split('\n');
+                      const elements = [];
+                      let listBuffer = [];
+
+                      const flushList = () => {
+                        if (listBuffer.length > 0) {
+                          elements.push(
+                            <div className="sexy-list" key={`list-${elements.length}`} style={{ marginBottom: '16px' }}>
+                              {listBuffer.map((item, idx) => {
+                                const parts = item.split(/(\*\*.*?\*\*|\$\d+(?:\.\d{2})?(?:\/night)?)/g);
                                 return (
                                   <div key={idx} className="sexy-list-item">
                                     <span className="sexy-list-item-title">
-                                      {parts.map((part, pIdx) => part.startsWith('$') ? <span key={pIdx} style={{color: t.green, fontWeight: 800}}>{part}</span> : part)}
+                                      {parts.map((part, pIdx) => {
+                                        if (part.startsWith('$')) return <span key={pIdx} style={{color: t.green, fontWeight: 800}}>{part}</span>;
+                                        if (part.startsWith('**') && part.endsWith('**')) return <strong key={pIdx} style={{color: t.text, fontWeight: 700}}>{part.slice(2, -2)}</strong>;
+                                        return part;
+                                      })}
                                     </span>
                                   </div>
                                 );
                               })}
                             </div>
                           );
+                          listBuffer = [];
                         }
-                        return <div style={{ whiteSpace: 'pre-wrap', lineHeight: 1.6, marginTop: '4px', fontSize: '14.5px' }}>{strVal}</div>;
                       };
 
-                      if (Array.isArray(data)) {
+                      lines.forEach((line, index) => {
+                        const trimmed = line.trim();
+                        if (!trimmed) {
+                          flushList();
+                          return;
+                        }
+
+                        // זיהוי רשימות
+                        if (trimmed.match(/^[-*]\s+/) || trimmed.match(/^\d+\.\s+/)) {
+                          listBuffer.push(trimmed.replace(/^[-*]\s+/, '').replace(/^\d+\.\s+/, ''));
+                        } else {
+                          flushList();
+                          if (trimmed.startsWith('### ')) {
+                            elements.push(<h3 key={index} style={{ fontSize: 16, fontWeight: 600, margin: '16px 0 8px', color: t.text }}>{trimmed.replace(/^###\s+/, '').replace(/\*\*/g, '')}</h3>);
+                          } else if (trimmed.startsWith('## ')) {
+                            elements.push(<h2 key={index} style={{ fontSize: 18, fontWeight: 700, margin: '20px 0 10px', color: t.accent }}>{trimmed.replace(/^##\s+/, '').replace(/\*\*/g, '')}</h2>);
+                          } else if (trimmed.startsWith('# ')) {
+                            elements.push(<h1 key={index} style={{ fontSize: 22, fontWeight: 800, margin: '24px 0 12px', color: t.text }}>{trimmed.replace(/^#\s+/, '').replace(/\*\*/g, '')}</h1>);
+                          } else {
+                            if (trimmed.match(/^\*\*.*?\*\*\s*$/) || trimmed.match(/^\*\*.*?\*\*:/)) {
+                                elements.push(<div key={index} style={{ fontSize: 15, fontWeight: 700, margin: '16px 0 6px', color: t.accent }}>{trimmed.replace(/\*\*/g, '')}</div>);
+                            } else {
+                                elements.push(<div key={index} style={{ fontSize: 14.5, color: t.text, lineHeight: 1.6, marginBottom: '8px' }}>
+                                  {trimmed.split(/(\*\*.*?\*\*|\$\d+(?:\.\d{2})?(?:\/night)?)/g).map((part, pIdx) => {
+                                    if (part.startsWith('$')) return <span key={pIdx} style={{color: t.green, fontWeight: 800}}>{part}</span>;
+                                    if (part.startsWith('**') && part.endsWith('**')) return <strong key={pIdx} style={{color: t.text}}>{part.slice(2, -2)}</strong>;
+                                    return part;
+                                  })}
+                                </div>);
+                            }
+                          }
+                        }
+                      });
+                      flushList();
+                      return <>{elements}</>;
+                    };
+                    // --------------------------------------------------------
+
+                    let data = rawData;
+
+                    // כאן אנחנו משתמשים במנוע החדש שלנו לטקסט!
+                    if (typeof rawData === 'string') {
+                      try {
+                        data = JSON.parse(rawData);
+                      } catch {
+                        // אם זה טקסט רגיל (ולא JSON נקי) -> הפעל את העיצוב המודרני:
+                        return <div className="cache-modal-md">{renderCacheString(rawData)}</div>;
+                      }
+                    }
+
+                    // פונקציה שהופכת רשימות של טקסט ל"כרטיסיות" מתוך JSON נקי (Miss)
+                    const renderValue = (k, v) => {
+                      if (v === null || v === undefined || String(v).trim() === '') {
+                        return <span style={{ color: t.muted, opacity: 0.5 }}>—</span>;
+                      }
+                      if (k.toLowerCase() === 'price' && typeof v === 'number') {
+                        return <span style={{ color: t.green, fontWeight: 700 }}>${v}</span>;
+                      }
+                      if (typeof v === 'object') return JSON.stringify(v);
+
+                      const strVal = String(v).trim();
+
+                      // בדיקה אם הטקסט מכיל רשימה (נקודות, מקפים וכו')
+                      if (strVal.includes('\n- ') || strVal.includes('\n* ') || strVal.startsWith('- ') || strVal.startsWith('* ')) {
+                        const lines = strVal.split('\n').filter(l => l.trim());
                         return (
-                          <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-                            {data.map((item, i) => (
-                              <div key={i} style={{ padding: '20px', display: 'flex', flexWrap: 'wrap', gap: '20px 32px', background: t.surface, border: `1px solid ${t.border}`, borderRadius: 16 }}>
-                                {typeof item === 'object' && item !== null ? (
-                                  Object.entries(item).map(([k, v]) => (
-                                    <div key={k} style={{ display: 'flex', flexDirection: 'column', flex: '1 1 200px' }}>
-                                      <span style={{ fontSize: 11, textTransform: 'uppercase', color: t.muted, fontWeight: 700, letterSpacing: '0.05em', marginBottom: 4 }}>
-                                        {k.replace(/_/g, ' ')}
-                                      </span>
-                                      <span style={{ fontSize: 15, fontWeight: 600, color: t.text, whiteSpace: 'pre-wrap', lineHeight: 1.5 }}>
-                                        {renderValue(k, v)}
-                                      </span>
-                                    </div>
-                                  ))
-                                ) : (
-                                  <span style={{ color: t.text }}>{String(item)}</span>
-                                )}
-                              </div>
-                            ))}
+                          <div className="sexy-list">
+                            {lines.map((line, idx) => {
+                              const cleanLine = line.replace(/^[-*]\s*/, '').trim();
+                              if (!cleanLine) return null;
+
+                              const parts = cleanLine.split(/(\$\d+(?:\.\d{2})?(?:\/night)?)/);
+
+                              return (
+                                <div key={idx} className="sexy-list-item">
+                                  <span className="sexy-list-item-title">
+                                    {parts.map((part, pIdx) => part.startsWith('$') ? <span key={pIdx} style={{color: t.green, fontWeight: 800}}>{part}</span> : part)}
+                                  </span>
+                                </div>
+                              );
+                            })}
                           </div>
                         );
                       }
+                      return <div style={{ whiteSpace: 'pre-wrap', lineHeight: 1.6, marginTop: '4px', fontSize: '14.5px' }}>{strVal}</div>;
+                    };
 
-                      if (typeof data === 'object' && data !== null) {
-                        return (
-                          <div style={{ background: t.surface, border: `1px solid ${t.border}`, borderRadius: 16, padding: '20px', display: 'flex', flexWrap: 'wrap', gap: '20px 32px' }}>
-                            {Object.entries(data).map(([k, v]) => (
-                              <div key={k} style={{ display: 'flex', flexDirection: 'column', flex: '1 1 200px' }}>
-                                <span style={{ fontSize: 11, textTransform: 'uppercase', color: t.muted, fontWeight: 700, letterSpacing: '0.05em', marginBottom: 4 }}>
-                                  {k.replace(/_/g, ' ')}
-                                </span>
-                                <span style={{ fontSize: 15, fontWeight: 600, color: t.text, whiteSpace: 'pre-wrap', lineHeight: 1.5 }}>
-                                  {renderValue(k, v)}
-                                </span>
-                              </div>
-                            ))}
-                          </div>
-                        );
-                      }
+                    if (Array.isArray(data)) {
+                      return (
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+                          {data.map((item, i) => (
+                            <div key={i} style={{ padding: '20px', display: 'flex', flexWrap: 'wrap', gap: '20px 32px', background: t.surface, border: `1px solid ${t.border}`, borderRadius: 16 }}>
+                              {typeof item === 'object' && item !== null ? (
+                                Object.entries(item).map(([k, v]) => (
+                                  <div key={k} style={{ display: 'flex', flexDirection: 'column', flex: '1 1 200px' }}>
+                                    <span style={{ fontSize: 11, textTransform: 'uppercase', color: t.muted, fontWeight: 700, letterSpacing: '0.05em', marginBottom: 4 }}>
+                                      {k.replace(/_/g, ' ')}
+                                    </span>
+                                    <span style={{ fontSize: 15, fontWeight: 600, color: t.text, whiteSpace: 'pre-wrap', lineHeight: 1.5 }}>
+                                      {renderValue(k, v)}
+                                    </span>
+                                  </div>
+                                ))
+                              ) : (
+                                <span style={{ color: t.text }}>{String(item)}</span>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      );
+                    }
 
-                      return <div style={{ whiteSpace: 'pre-wrap', fontFamily: 'monospace', fontSize: 14, background: t.surface, padding: 20, borderRadius: 16 }}>{String(data)}</div>;
-                    })()}
-                  </div>
+                    if (typeof data === 'object' && data !== null) {
+                      return (
+                        <div style={{ background: t.surface, border: `1px solid ${t.border}`, borderRadius: 16, padding: '20px', display: 'flex', flexWrap: 'wrap', gap: '20px 32px' }}>
+                          {Object.entries(data).map(([k, v]) => (
+                            <div key={k} style={{ display: 'flex', flexDirection: 'column', flex: '1 1 200px' }}>
+                              <span style={{ fontSize: 11, textTransform: 'uppercase', color: t.muted, fontWeight: 700, letterSpacing: '0.05em', marginBottom: 4 }}>
+                                {k.replace(/_/g, ' ')}
+                              </span>
+                              <span style={{ fontSize: 15, fontWeight: 600, color: t.text, whiteSpace: 'pre-wrap', lineHeight: 1.5 }}>
+                                {renderValue(k, v)}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      );
+                    }
+
+                    return <div style={{ whiteSpace: 'pre-wrap', fontFamily: 'monospace', fontSize: 14, background: t.surface, padding: 20, borderRadius: 16 }}>{String(data)}</div>;
+                  })()}
                 </div>
               </div>
-            )}
-          </div>
+            </div>
+          )}
         </div>
       </div>
 

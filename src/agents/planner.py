@@ -19,6 +19,8 @@ cache_miss
 
 import asyncio
 import concurrent.futures
+import json
+import re
 from typing import Dict, List, Optional, Set
 
 from langchain_core.messages import AIMessage
@@ -549,24 +551,37 @@ _DEFAULT_HITL_QUESTION = (
 )
 
 
+def _money_value(value) -> Optional[float]:
+    if value in (None, ""):
+        return None
+    try:
+        return float(re.sub(r"[^0-9.-]", "", str(value)))
+    except (TypeError, ValueError):
+        return None
+
+
+def _cost_total_from_result(cost_result: Optional[str]) -> Optional[float]:
+    if not cost_result:
+        return None
+    try:
+        cost = json.loads(cost_result)
+    except (ValueError, TypeError):
+        return None
+    if not isinstance(cost, dict):
+        return None
+    for key in ("total_estimate", "total_estimated", "estimated_total", "total_cost", "total"):
+        total = _money_value(cost.get(key))
+        if total is not None:
+            return total
+    return None
+
+
 def _check_budget_exceeded(context: TripContext, cost_result: Optional[str]) -> bool:
     """Returns True when the cheapest estimated trip cost exceeds the user's budget."""
-    if context.total_budget is None or not cost_result:
+    if context.total_budget is None:
         return False
-    try:
-        import json as _j
-        cost = _j.loads(cost_result)
-        total_str = (
-            cost.get("total_estimate", "")
-            or cost.get("total_estimated", "")
-            or cost.get("total", "")
-        )
-        if not total_str:
-            return False
-        total_val = float(str(total_str).lstrip("$").replace(",", ""))
-        return total_val > context.total_budget
-    except (ValueError, TypeError, KeyError):
-        return False
+    total_val = _cost_total_from_result(cost_result)
+    return bool(total_val is not None and total_val > context.total_budget)
 
 
 def _build_over_budget_message(context: TripContext, cost_result: Optional[str]) -> str:
@@ -580,11 +595,12 @@ def _build_over_budget_message(context: TripContext, cost_result: Optional[str])
     hotel_str = ""
     if cost_result:
         try:
-            import json as _j
-            cost = _j.loads(cost_result)
+            cost = json.loads(cost_result)
             total_str = (
                 cost.get("total_estimate", "")
                 or cost.get("total_estimated", "")
+                or cost.get("estimated_total", "")
+                or cost.get("total_cost", "")
                 or cost.get("total", "")
                 or "—"
             )

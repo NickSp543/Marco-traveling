@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 
 /**
  * Interactive day-by-day itinerary timeline.
@@ -18,17 +18,26 @@ const TYPE_META = {
   free:     { emoji: '🌿', color: '#8b5cf6', place: false },
 };
 
-export default function DayItinerary({ itinerary = [], t, dark, onSelectItem }) {
+export default function DayItinerary({ itinerary = [], t, dark, onSelectItem, onDayChange }) {
   const [activeDay, setActiveDay] = useState(itinerary[0]?.day ?? 1);
+  const onDayChangeRef = useRef(onDayChange);
 
-  // Reset to first day whenever a new plan arrives.
   useEffect(() => {
-    if (itinerary.length) setActiveDay(itinerary[0].day);
-  }, [itinerary]);
+    onDayChangeRef.current = onDayChange;
+  }, [onDayChange]);
+
+  const dayNumbers = itinerary.map(d => d.day);
+  const selectedDay = dayNumbers.includes(activeDay) ? activeDay : (itinerary[0]?.day ?? 1);
+
+  useEffect(() => {
+    if (itinerary.length) onDayChangeRef.current?.(selectedDay);
+  }, [itinerary, selectedDay]);
+
+  const selectDay = (day) => { setActiveDay(day); onDayChange?.(day); };
 
   if (!itinerary.length) return null;
 
-  const day = itinerary.find(d => d.day === activeDay) || itinerary[0];
+  const day = itinerary.find(d => d.day === selectedDay) || itinerary[0];
 
   return (
     <div className="glass fade-up" style={{
@@ -44,9 +53,9 @@ export default function DayItinerary({ itinerary = [], t, dark, onSelectItem }) 
       {/* Day tabs */}
       <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 16 }}>
         {itinerary.map(d => {
-          const on = d.day === activeDay;
+          const on = d.day === selectedDay;
           return (
-            <button key={d.day} onClick={() => setActiveDay(d.day)} style={{
+            <button key={d.day} onClick={() => selectDay(d.day)} style={{
               padding: '6px 14px', borderRadius: 20, border: 'none', cursor: 'pointer',
               fontSize: 12, fontWeight: 700, transition: 'all 0.15s',
               background: on ? t.accent : (dark ? 'rgba(255,255,255,0.06)' : 'rgba(0,0,0,0.05)'),
