@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef, useCallback, useReducer, useMemo } from 'react';
 import { GoogleOAuthProvider, GoogleLogin } from '@react-oauth/google';
+import TravelMap from './TravelMap';
 
 const GOOGLE_CLIENT_ID = "388288217908-4vq5iopigfi4nd0h0lvu4o3c3ksstp6m.apps.googleusercontent.com";
 
@@ -1080,28 +1081,28 @@ export default function App() {
                     {/* Map Card */}
                     {(() => {
                       const coords = agentState?.web_enrichment?.coordinates || agentState?.final_plan?.web_enrichment?.coordinates;
-                      const mapUrl  = agentState?.web_enrichment?.map_url    || agentState?.final_plan?.web_enrichment?.map_url;
                       const dest    = agentState?.trip_context?.destination_city || agentState?.trip_context?.destination_country || 'Destination';
-                      if (!coords && !mapUrl) return null;
+                      const hotels  = agentState?.final_plan?.hotels || [];
+                      const acts    = agentState?.final_plan?.activities || [];
+                      const airport = agentState?.final_plan?.trip_summary?.origin_airport || '';
+                      const pinCount = hotels.length + acts.length + (airport ? 1 : 0);
+                      if (!coords) return null;
                       return (
                         <div className="dynamic-card" onClick={() => setActiveCard('map')} style={{ gridColumn: '1 / -1' }}>
-                          <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 4, color: '#8b5cf6' }}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 8, color: '#8b5cf6' }}>
                             <div style={{ background: 'rgba(139,92,246,0.12)', padding: 6, borderRadius: 8 }}><Icons.Map size={16} /></div>
                             <span style={{ fontWeight: 600, fontSize: 14, color: t.text }}>Destination Map</span>
                             <span style={{ marginLeft: 'auto', fontSize: 11, color: '#8b5cf6', fontWeight: 600 }}>{dest}</span>
                           </div>
-                          {coords && (
-                            <div style={{ borderRadius: 10, overflow: 'hidden', height: 100, pointerEvents: 'none' }}>
-                              <iframe
-                                title="map-preview"
-                                src={`https://www.openstreetmap.org/export/embed.html?bbox=${coords.lng - 0.08},${coords.lat - 0.08},${coords.lng + 0.08},${coords.lat + 0.08}&layer=mapnik&marker=${coords.lat},${coords.lng}`}
-                                style={{ width: '100%', height: '100%', border: 'none' }}
-                                loading="lazy"
-                              />
-                            </div>
-                          )}
-                          <div style={{ marginTop: 8, paddingTop: 8, borderTop: `1px solid ${t.border}`, fontSize: 11, color: t.muted }}>
-                            Click to open full map view
+                          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 8 }}>
+                            {[['🏨', hotels.length, 'Hotels'], ['🎯', acts.length, 'Attractions'], ['✈️', airport ? 1 : 0, 'Airport']].filter(([,n]) => n > 0).map(([emoji, n, label]) => (
+                              <div key={label} style={{ display: 'flex', alignItems: 'center', gap: 4, padding: '3px 8px', borderRadius: 20, background: 'rgba(255,255,255,0.06)', fontSize: 11, color: t.muted }}>
+                                <span>{emoji}</span><span>{n} {label}</span>
+                              </div>
+                            ))}
+                          </div>
+                          <div style={{ marginTop: 4, paddingTop: 8, borderTop: `1px solid ${t.border}`, fontSize: 11, color: t.muted }}>
+                            Click to open interactive map with {pinCount} pins
                           </div>
                         </div>
                       );
@@ -1145,50 +1146,39 @@ export default function App() {
 
                   {/* ── Map Modal Content ── */}
                   {activeCard === 'map' && (() => {
-                    const coords = agentState?.web_enrichment?.coordinates || agentState?.final_plan?.web_enrichment?.coordinates;
-                    const mapUrl  = agentState?.web_enrichment?.map_url    || agentState?.final_plan?.web_enrichment?.map_url;
+                    const coords  = agentState?.web_enrichment?.coordinates || agentState?.final_plan?.web_enrichment?.coordinates;
                     const dest    = agentState?.trip_context?.destination_city || agentState?.trip_context?.destination_country || 'Destination';
-                    const googleUrl = coords ? `https://www.google.com/maps/search/${encodeURIComponent(dest)}/@${coords.lat},${coords.lng},14z` : mapUrl;
+                    const hotels  = agentState?.final_plan?.hotels || [];
+                    const acts    = agentState?.final_plan?.activities || [];
+                    const airport = agentState?.final_plan?.trip_summary?.origin_airport || '';
+                    const googleUrl = coords ? `https://www.google.com/maps/search/${encodeURIComponent(dest)}/@${coords.lat},${coords.lng},14z` : null;
+                    if (!coords) return null;
                     return (
-                      <div>
-                        {coords && (
-                          <div style={{ borderRadius: 16, overflow: 'hidden', height: 340, marginBottom: 20, border: `1px solid ${t.border}` }}>
-                            <iframe
-                              title="destination-map"
-                              src={`https://www.openstreetmap.org/export/embed.html?bbox=${coords.lng - 0.08},${coords.lat - 0.08},${coords.lng + 0.08},${coords.lat + 0.08}&layer=mapnik&marker=${coords.lat},${coords.lng}`}
-                              style={{ width: '100%', height: '100%', border: 'none' }}
-                              loading="lazy"
-                            />
-                          </div>
-                        )}
-                        <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-                          {coords && (
-                            <div style={{ display: 'flex', gap: 12 }}>
-                              <div style={{ flex: 1, padding: '12px 16px', background: t.surface, borderRadius: 12, border: `1px solid ${t.border}` }}>
-                                <div style={{ fontSize: 11, color: t.muted, marginBottom: 4 }}>LATITUDE</div>
-                                <div style={{ fontWeight: 700, color: t.text, fontFamily: 'monospace' }}>{coords.lat?.toFixed(4)}</div>
-                              </div>
-                              <div style={{ flex: 1, padding: '12px 16px', background: t.surface, borderRadius: 12, border: `1px solid ${t.border}` }}>
-                                <div style={{ fontSize: 11, color: t.muted, marginBottom: 4 }}>LONGITUDE</div>
-                                <div style={{ fontWeight: 700, color: t.text, fontFamily: 'monospace' }}>{coords.lng?.toFixed(4)}</div>
-                              </div>
-                            </div>
-                          )}
-                          {googleUrl && (
-                            <a href={googleUrl} target="_blank" rel="noopener noreferrer" style={{
-                              display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8,
-                              padding: '14px 20px', background: '#4285F4', color: '#fff',
-                              borderRadius: 12, fontWeight: 600, fontSize: 14, textDecoration: 'none',
-                              transition: 'opacity 0.2s',
-                            }}
-                              onMouseEnter={e => e.currentTarget.style.opacity = '0.85'}
-                              onMouseLeave={e => e.currentTarget.style.opacity = '1'}
-                            >
-                              <Icons.Map size={16} />
-                              Open in Google Maps
-                            </a>
-                          )}
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+                        <div style={{ height: 420 }}>
+                          <TravelMap
+                            coords={coords}
+                            hotels={hotels}
+                            activities={acts}
+                            destinationCity={dest}
+                            originAirport={airport}
+                            isDark={true}
+                          />
                         </div>
+                        {googleUrl && (
+                          <a href={googleUrl} target="_blank" rel="noopener noreferrer" style={{
+                            display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8,
+                            padding: '12px 20px', background: '#4285F4', color: '#fff',
+                            borderRadius: 12, fontWeight: 600, fontSize: 14, textDecoration: 'none',
+                            transition: 'opacity 0.2s', flexShrink: 0,
+                          }}
+                            onMouseEnter={e => e.currentTarget.style.opacity = '0.85'}
+                            onMouseLeave={e => e.currentTarget.style.opacity = '1'}
+                          >
+                            <Icons.Map size={16} />
+                            Open in Google Maps
+                          </a>
+                        )}
                       </div>
                     );
                   })()}
