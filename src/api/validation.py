@@ -54,6 +54,16 @@ class RenameRequest(BaseModel):
     ]
 
 
+class AuthRequest(BaseModel):
+    """Body for POST /auth/session (Vector 3).
+
+    Either a Google ID token (`credential`) OR `guest=true`. The endpoint mints a
+    signed HTTP-only cookie and never echoes the credential back.
+    """
+    credential: Annotated[Optional[str], StringConstraints(max_length=4096)] = None
+    guest: bool = False
+
+
 # For endpoints with no request body — validate the path / query parameters
 # directly (the SSE GET stream carries its inputs this way).
 SessionIdPath = Annotated[str, Path(pattern=_SESSION_PATTERN, max_length=128)]

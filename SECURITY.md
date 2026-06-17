@@ -155,3 +155,46 @@ Epic 2 added live-data and full-stack delivery on top of the security core **wit
 - **The web UI is where the perimeter matters most.** The FastAPI server (`src/api/main.py`) is the surface to enable `output_sanitizer` at the response boundary and set `SECURITY_STRICT_MODE=true` (fail-closed URL handling) for internet-facing deployments. The CLI remains fail-open by design. HITL resume over HTTP uses LangGraph `Command`/`GraphInterrupt` against the **same** `SqliteSaver` checkpoint, so the validator's HITL injection-scan reorder (invariant #24) and the `hitl_feedback` sanitizer (invariant #25) protect the web path identically to the CLI.
 
 The Security Scorecard, circuit breaker, field-hash vetting cache, memory sanitization, and Context Isolation are all **unchanged** by Epic 2 — every new capability sits behind the existing rings.
+
+---
+
+## 10. The Web Edge — API Hardening (Stages 1 & 2)
+
+The CLI talks to the graph in-process; the **FastAPI server (`src/api/main.py`) + React SPA (`marco-react/`)** add an internet-facing edge. Everything in §1–§9 is *in-graph* defence-in-depth; this section is the **HTTP perimeter** that runs *before* the graph. None of it changes LangGraph logic, the `SqliteSaver` checkpoint, or the SSE stream contract.
+
+### 10.1 Stage 1 — Non-breaking outer rings
+
+| Vector | Control | Where |
+|---|---|---|
+| **LLM-based XSS (Trojan via SSE)** | **DOMPurify** sanitizes *all* AI/web content before it reaches the DOM. `sanitizeHtml()` (strict markdown allowlist: `h1-3/strong/em/ul/li/p/br` + `class` only) wraps every `dangerouslySetInnerHTML`; `sanitizeText()` strips all markup from Leaflet pin names/subs. | `marco-react/src/sanitize.js`, `App.jsx`, `TravelMap.jsx` |
+| **Payload tampering / UI bypass** | Strict **Pydantic** models enforce the UI limits server-side: `session_id` regex `^[A-Za-z0-9_-]{8,128}$`, `message ≤ 4000`, `action ∈ {approved,edit,cancelled}`, rename `≤ 80`. The SSE GET path validates its raw query/path params directly. A bad payload → 422 *before* the graph. | `src/api/validation.py` |
+| **Denial of Wallet / bot abuse** | **slowapi** `10/minute` (IP-keyed) on `/chat`, `/chat/stream`, `/debug-chat` — limited at *connection establishment*, not per SSE event. **Cloudflare Turnstile** verified server-side (`_verify_captcha`, no-op until `TURNSTILE_SECRET` set). **CORS** locked to explicit origins (no `*`). | `src/api/main.py`, `settings.py` |
+
+These are pre-graph rings: invariant #1's in-graph `validator` still runs on every message — the Pydantic layer just rejects malformed/oversized input earlier and cheaper.
+
+### 10.2 Stage 2 — Authentication, Session Ownership & IDOR (`src/api/auth.py`)
+
+Before Stage 2 the API had **no identity**: `session_id` was the LangGraph `thread_id`, fully attacker-controlled, so `GET /session/{id}/state` for a guessed/incremented id exposed another user's plan, and `GET /sessions` leaked every session globally. Stage 2 closes this.
+
+**Universal signed cookie (Google *and* guest).** `POST /auth/session` accepts either a Google ID token (`credential`) **or** `guest=true` and issues one **signed, HTTP-only** cookie (`marco_auth`):
+- **Google** → the Google `sub`, verified server-side via `google-auth` (`verify_oauth2_token`) against the configured client id. A forged/expired token → 401.
+- **Guest** → a server-minted `guest_<uuid>` subject. Guests are first-class identities, not an unauthenticated bypass.
+- The cookie payload (`{"sub": …}`) is signed with **`itsdangerous`** (`session_cookie_secret`) — tamper-evident; a client cannot edit their `sub`. `HttpOnly` → unreadable from JS, so an XSS foothold still cannot steal the session. `SameSite`/`Secure` are config-driven (`cookie_samesite`, `cookie_secure`).
+
+**Claim-on-first-use ownership.** A `session_owners(session_id → owner_sub)` SQLite table (alongside the checkpoints DB) records the first authenticated caller to touch a session as its owner. The `require_session_owner` dependency is injected into **every** session-scoped route — `/chat/stream/{id}`, `/session/{id}/state`, `/session/{id}/resume`, PATCH `/session/{id}`, DELETE `/session/{id}` — and returns **403** on any `sub` mismatch (logged as `api_auth.idor_blocked`). `GET /sessions` now returns **only** the caller's owned sessions; `DELETE /sessions` wipes **only** the caller's sessions (was a global purge).
+
+**IDOR proof (verified):** a cookie minted for guest A claims session X; a request for X carrying B's cookie → **403**; a tampered cookie → **401**.
+
+> **Residual note.** Claim-on-first-use means an *unclaimed* random session id could be claimed by whoever hits it first — but session ids are unguessable UUIDs and the legitimate owner always issues the creating request first, so an attacker can at most claim an *empty* session. Sessions created before Stage 2 (no owner row) are claimed by their first post-deploy caller.
+
+### 10.3 Cookie / CORS strategy (dev ↔ prod)
+
+`credentials: 'include'` (fetch) and `withCredentials: true` (EventSource) are set on every call. For the browser to *send* the cookie cross-origin:
+- **Dev:** the frontend (`localhost:5173`) talks to the API at **`localhost:8000`** (not `127.0.0.1`) so the two are **same-site** — `SameSite=Lax` cookies ride along over plain HTTP, no TLS needed. CORS `allow_origins` lists the frontend origin and `allow_credentials=True` (wildcard `*` is invalid with credentials).
+- **Prod (cross-site domains):** set `cookie_samesite="none"`, `cookie_secure=true` (requires HTTPS), and add the deployed frontend origin via `FRONTEND_ORIGIN`.
+
+| New setting | Default | Purpose |
+|---|---|---|
+| `SESSION_COOKIE_SECRET` | `dev-insecure-change-me` | itsdangerous signing key — **must** be overridden in prod |
+| `COOKIE_SAMESITE` / `COOKIE_SECURE` | `lax` / `false` | dev same-site; flip to `none`/`true` for cross-site HTTPS |
+| `COOKIE_MAX_AGE_SECONDS` | `604800` (7d) | cookie lifetime |

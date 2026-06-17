@@ -115,6 +115,20 @@ class Settings(BaseSettings):
     # to enforce CAPTCHA on the chat routes.
     turnstile_secret: Optional[str] = None
 
+    # ── Session cookie auth (Stage 2 — Vector 3 IDOR) ────────────────────────
+    # Secret used to SIGN the HTTP-only session cookie (itsdangerous). MUST be
+    # overridden in production via SESSION_COOKIE_SECRET — the default is for dev
+    # only and provides no real protection if leaked.
+    session_cookie_secret: str = "dev-insecure-change-me"
+    # SameSite/Secure are environment-dependent:
+    #   • Same-site dev (frontend localhost:5173 → API localhost:8000) → "lax",
+    #     cookie_secure=False (HTTP is fine because it is same-site).
+    #   • Cross-site prod (different domains) → "none" + cookie_secure=True,
+    #     which the browser only accepts over HTTPS.
+    cookie_samesite: str = "lax"
+    cookie_secure: bool = False
+    cookie_max_age_seconds: int = 60 * 60 * 24 * 7  # 7 days
+
     # ── DB paths (resolved at import time) ───────────────────────────────────
     cache_dir: Path = Path.home() / ".cache" / "travel-agent"
 

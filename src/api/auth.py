@@ -1,0 +1,195 @@
+"""
+API authentication & session-ownership authorization (Vector 3 — IDOR).
+
+Stage 2 of the API hardening. The CLI is untouched; this is purely the FastAPI
+web surface.
+
+Model
+─────
+Every visitor — Google **or** guest — receives a signed, HTTP-only cookie whose
+payload is a single subject claim (`sub`):
+  • Google sign-in → the verified Google `sub`.
+  • Guest         → a server-minted `guest_<uuid>`.
+
+Session ownership is tracked in a small SQLite table (`session_owners`) that maps
+`session_id` (the LangGraph `thread_id`) → `owner_sub`, using **claim-on-first-use**:
+the first authenticated caller to touch a session becomes its owner; any other
+`sub` is rejected with 403. This closes the IDOR hole where changing the id in
+`GET /session/{id}/state` exposed another user's plan.
+
+Security properties
+───────────────────
+• The cookie is signed with `itsdangerous` (tamper-evident) — a client cannot
+  forge or edit their `sub`.
+• HTTP-only → not readable from JS (XSS cannot exfiltrate the session).
+• SameSite/Secure are config-driven (`settings.cookie_samesite`, `cookie_secure`)
+  so the same code works for same-site dev (Lax, no TLS) and cross-site prod
+  (None + Secure over HTTPS).
+• No LLM, no LangGraph core logic touched — this is a thin pre-graph ring.
+"""
+from __future__ import annotations
+
+import sqlite3
+import time
+import uuid
+from pathlib import Path
+from typing import List, Optional
+
+from fastapi import Depends, HTTPException, Request, Response
+from itsdangerous import BadSignature, URLSafeSerializer
+
+from src.config.settings import settings
+from src.utils.logger import get_logger
+
+logger = get_logger("api_auth")
+
+# Matches the GOOGLE_CLIENT_ID configured in the React app (marco-react/src/App.jsx).
+_GOOGLE_CLIENT_ID = "388288217908-4vq5iopigfi4nd0h0lvu4o3c3ksstp6m.apps.googleusercontent.com"
+_COOKIE_NAME = "marco_auth"
+# Session ownership lives alongside the LangGraph checkpoints DB.
+_DB_PATH = Path(__file__).parent.parent.parent / "data" / "checkpoints.db"
+
+
+def _signer() -> URLSafeSerializer:
+    """Cookie signer. Reads the secret from settings (never os.getenv)."""
+    return URLSafeSerializer(settings.session_cookie_secret, salt="marco-session")
+
+
+def _conn() -> sqlite3.Connection:
+    """Open the checkpoints DB and ensure the session_owners table exists."""
+    conn = sqlite3.connect(str(_DB_PATH))
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS session_owners ("
+        "session_id TEXT PRIMARY KEY, owner_sub TEXT NOT NULL, created REAL)"
+    )
+    return conn
+
+
+def _verify_google_credential(credential: str) -> str:
+    """Verify a Google ID token and return its `sub`. Raises 401 on failure."""
+    try:
+        from google.oauth2 import id_token
+        from google.auth.transport import requests as g_requests
+
+        info = id_token.verify_oauth2_token(
+            credential, g_requests.Request(), _GOOGLE_CLIENT_ID
+        )
+        return str(info["sub"])
+    except Exception as exc:  # invalid / expired / wrong-audience token
+        logger.warning("api_auth.google_verify_failed error=%s", exc)
+        raise HTTPException(status_code=401, detail="Invalid Google credential")
+
+
+def issue_session_cookie(
+    response: Response, *, credential: Optional[str], guest: bool
+) -> str:
+    """Mint the signed HTTP-only cookie for a Google user or a guest.
+
+    Returns the resolved `sub`. Raises 400 if neither a credential nor guest=true
+    was supplied.
+    """
+    if credential:
+        sub = _verify_google_credential(credential)
+    elif guest:
+        sub = f"guest_{uuid.uuid4().hex}"
+    else:
+        raise HTTPException(
+            status_code=400, detail="Provide a Google `credential` or set `guest=true`."
+        )
+
+    token = _signer().dumps({"sub": sub})
+    response.set_cookie(
+        key=_COOKIE_NAME,
+        value=token,
+        max_age=settings.cookie_max_age_seconds,
+        httponly=True,
+        secure=settings.cookie_secure,
+        samesite=settings.cookie_samesite,
+        path="/",
+    )
+    logger.info("api_auth.session_issued sub_kind=%s", "guest" if guest and not credential else "google")
+    return sub
+
+
+def current_user(request: Request) -> str:
+    """FastAPI dependency: resolve the authenticated `sub` from the signed cookie.
+
+    Raises 401 when the cookie is absent or its signature is invalid.
+    """
+    raw = request.cookies.get(_COOKIE_NAME)
+    if not raw:
+        raise HTTPException(status_code=401, detail="Authentication required")
+    try:
+        data = _signer().loads(raw)
+        sub = data["sub"]
+        if not isinstance(sub, str) or not sub:
+            raise ValueError("empty sub")
+        return sub
+    except (BadSignature, KeyError, TypeError, ValueError):
+        raise HTTPException(status_code=401, detail="Invalid session")
+
+
+def require_session_owner(
+    session_id: str, user_sub: str = Depends(current_user)
+) -> str:
+    """FastAPI dependency: enforce that `user_sub` owns `session_id`.
+
+    Claim-on-first-use: if the session has no owner yet (new session, or one
+    created before Stage 2), the current user claims it; otherwise ownership is
+    asserted and a mismatch raises 403. `session_id` is resolved from the path
+    parameter of the protected route.
+    """
+    conn = _conn()
+    try:
+        row = conn.execute(
+            "SELECT owner_sub FROM session_owners WHERE session_id = ?", (session_id,)
+        ).fetchone()
+        if row is None:
+            # Atomic claim — INSERT OR IGNORE then re-read handles a race where two
+            # concurrent first requests try to claim the same id.
+            conn.execute(
+                "INSERT OR IGNORE INTO session_owners (session_id, owner_sub, created) "
+                "VALUES (?, ?, ?)",
+                (session_id, user_sub, time.time()),
+            )
+            conn.commit()
+            row = conn.execute(
+                "SELECT owner_sub FROM session_owners WHERE session_id = ?",
+                (session_id,),
+            ).fetchone()
+        owner = row[0] if row else user_sub
+    finally:
+        conn.close()
+
+    if owner != user_sub:
+        logger.warning(
+            "api_auth.idor_blocked session=%s owner=%s caller=%s",
+            session_id, owner[:12], user_sub[:12],
+        )
+        raise HTTPException(status_code=403, detail="You do not have access to this session")
+    return session_id
+
+
+def list_owned_sessions(user_sub: str) -> List[str]:
+    """Return the session ids owned by `user_sub` (for GET /sessions scoping)."""
+    conn = _conn()
+    try:
+        rows = conn.execute(
+            "SELECT session_id FROM session_owners WHERE owner_sub = ?", (user_sub,)
+        ).fetchall()
+    finally:
+        conn.close()
+    return [r[0] for r in rows]
+
+
+def delete_owned_session(session_id: str, user_sub: str) -> None:
+    """Remove the ownership row when a session is deleted (best-effort)."""
+    conn = _conn()
+    try:
+        conn.execute(
+            "DELETE FROM session_owners WHERE session_id = ? AND owner_sub = ?",
+            (session_id, user_sub),
+        )
+        conn.commit()
+    finally:
+        conn.close()

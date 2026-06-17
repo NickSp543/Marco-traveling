@@ -18,10 +18,16 @@ from slowapi.util import get_remote_address
 from langgraph.errors import GraphInterrupt
 from langgraph.types import Command
 
+from fastapi import Depends, Response
+
 from src.config.settings import settings
 from src.api.validation import (
-    ChatRequest, ResumeRequest, RenameRequest,
+    ChatRequest, ResumeRequest, RenameRequest, AuthRequest,
     SessionIdPath, MessageQuery, CaptchaQuery,
+)
+from src.api.auth import (
+    current_user, require_session_owner, issue_session_cookie,
+    list_owned_sessions, delete_owned_session,
 )
 from src.utils.timing import set_request, record
 import time as _time
@@ -142,6 +148,15 @@ app.add_middleware(
 # ChatRequest / ResumeRequest / RenameRequest are imported from src.api.validation
 # (Vector 2 — strict length/type/enum constraints enforced before the graph runs).
 
+# ── POST /auth/session — issue signed HTTP-only cookie (Vector 3) ─────────────
+@app.post("/auth/session")
+def auth_session(body: AuthRequest, response: Response):
+    """Exchange a Google credential OR a guest flag for a signed, HTTP-only
+    session cookie. Every visitor (Google or guest) gets a `sub`; guests get a
+    server-minted `guest_<uuid>`. The credential is never echoed back."""
+    sub = issue_session_cookie(response, credential=body.credential, guest=body.guest)
+    return {"status": "ok", "authenticated": True, "guest": sub.startswith("guest_")}
+
 # ── Helpers ───────────────────────────────────────────────────────────────────
 def _get_db_connection():
     db_path = Path("data/checkpoints.db")
@@ -240,7 +255,10 @@ def chat(request: Request, body: ChatRequest):
 @app.get("/chat/stream/{session_id}")
 @limiter.limit("10/minute")
 def chat_stream(request: Request, session_id: SessionIdPath, message: MessageQuery,
-                captcha: CaptchaQuery = None):
+                captcha: CaptchaQuery = None,
+                _owner: str = Depends(require_session_owner)):
+    # Vector 3: require_session_owner enforces that the cookie's `sub` owns this
+    # session (claim-on-first-use) BEFORE any work — blocks IDOR on the SSE path.
     # Vector 4: verify the captcha + apply the rate limit at connection
     # establishment, BEFORE any graph/LLM/Serper work begins.
     _verify_captcha(captcha, request.client.host if request.client else None)
@@ -293,7 +311,8 @@ def chat_stream(request: Request, session_id: SessionIdPath, message: MessageQue
 
 # ── POST /session/{session_id}/resume ─────────────────────────────────────────
 @app.post("/session/{session_id}/resume")
-def resume_session(session_id: SessionIdPath, request: ResumeRequest):
+def resume_session(session_id: SessionIdPath, request: ResumeRequest,
+                   _owner: str = Depends(require_session_owner)):
     import logging
     logger = logging.getLogger(__name__)
     
@@ -324,7 +343,7 @@ def resume_session(session_id: SessionIdPath, request: ResumeRequest):
 
 # ── GET /session/{session_id}/state ──────────────────────────────────────────
 @app.get("/session/{session_id}/state")
-def get_state(session_id: SessionIdPath):
+def get_state(session_id: SessionIdPath, _owner: str = Depends(require_session_owner)):
     config = {"configurable": {"thread_id": session_id}}
     state = travel_graph.get_state(config)
 
@@ -441,44 +460,47 @@ def debug_chat(request: Request, session_id: SessionIdPath, body: ChatRequest):
         logger.error(f"DEBUG_CHAT: Error {e}", exc_info=True)
         return {"status": "error", "reply": str(e)}
 
-# ── GET /sessions ─────────────────────────────────────────────────────────────
+# ── GET /sessions — scoped to the authenticated user (Vector 3) ──────────────
 @app.get("/sessions")
-def get_sessions():
+def get_sessions(user_sub: str = Depends(current_user)):
+    # Returns ONLY the caller's owned sessions — no longer leaks every thread_id.
     try:
-        conn = _get_db_connection()
-        cursor = conn.cursor()
-        cursor.execute("SELECT DISTINCT thread_id FROM checkpoints")
-        sessions = [row[0] for row in cursor.fetchall()]
-        conn.close()
-        return {"sessions": sessions}
+        return {"sessions": list_owned_sessions(user_sub)}
     except Exception:
         return {"sessions": []}
 
-# ── DELETE /session/{session_id} ──────────────────────────────────────────────
+# ── DELETE /session/{session_id} — owner only (Vector 3) ─────────────────────
 @app.delete("/session/{session_id}")
-def delete_session(session_id: SessionIdPath):
+def delete_session(session_id: SessionIdPath,
+                   user_sub: str = Depends(require_session_owner)):
     try:
         conn = _get_db_connection()
         cursor = conn.cursor()
         cursor.execute("DELETE FROM checkpoints WHERE thread_id = ?", (session_id,))
         conn.commit()
         conn.close()
+        delete_owned_session(session_id, user_sub)
         return {"status": "success", "message": f"Session {session_id} successfully purged."}
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Database Purge Failed: {str(e)}")
 
-# ── DELETE /sessions ──────────────────────────────────────────────────────────
+# ── DELETE /sessions — wipes ONLY the caller's own sessions (Vector 3) ────────
 @app.delete("/sessions")
-def clear_all_sessions():
+def clear_all_sessions(user_sub: str = Depends(current_user)):
+    # Was a GLOBAL wipe of every user's checkpoints — now scoped to the caller.
     try:
+        owned = list_owned_sessions(user_sub)
         conn = _get_db_connection()
         cursor = conn.cursor()
-        cursor.execute("DELETE FROM checkpoints")
+        for sid in owned:
+            cursor.execute("DELETE FROM checkpoints WHERE thread_id = ?", (sid,))
         conn.commit()
         conn.close()
-        return {"status": "success", "message": "All thread checkpoints wiped clean."}
+        for sid in owned:
+            delete_owned_session(sid, user_sub)
+        return {"status": "success", "message": f"Cleared {len(owned)} of your sessions."}
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Global Purge Failed: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"Purge Failed: {str(e)}")
     
 # ── GET /logs/stream — SSE live log tail ─────────────────────────────────────
 _LOG_FILE = Path(__file__).parent.parent.parent / "logs" / "travel_agent.log"
@@ -532,7 +554,8 @@ def _parse_log_line(line: str) -> Optional[dict]:
 
 # ── PATCH /session/{session_id} ──────────────────────────────────────────────
 @app.patch("/session/{session_id}")
-async def update_session_name(session_id: SessionIdPath, data: RenameRequest):
+async def update_session_name(session_id: SessionIdPath, data: RenameRequest,
+                              _owner: str = Depends(require_session_owner)):
     try:
         new_name = data.name
         # כאן אתה צריך להוסיף לוגיקה ששומרת את השם החדש ב-DB אם אתה רוצה שהוא יישמר לצמיתות.

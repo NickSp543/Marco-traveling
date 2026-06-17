@@ -7,7 +7,11 @@ import { sanitizeHtml } from './sanitize';
 
 const GOOGLE_CLIENT_ID = "388288217908-4vq5iopigfi4nd0h0lvu4o3c3ksstp6m.apps.googleusercontent.com";
 
-const BASE_URL = import.meta.env.VITE_API_URL || "http://127.0.0.1:8000";
+// NOTE (Vector 3 cookie auth): default to `localhost` (not 127.0.0.1) so the API
+// origin is SAME-SITE with the Vite dev origin (localhost:5173). That lets the
+// SameSite=Lax session cookie ride on cross-origin fetch + EventSource in dev
+// without requiring HTTPS. Override with VITE_API_URL in other environments.
+const BASE_URL = import.meta.env.VITE_API_URL || "http://localhost:8000";
 
 // Cloudflare Turnstile (Vector 4). When the site key is unset (local dev) the
 // widget is not rendered and the backend captcha check is skipped — non-breaking.
@@ -135,6 +139,10 @@ function getFlightRoute(trip = {}, finalPlan = {}, tripContext = {}) {
 const MemoizedMessage = React.memo(({ msg }) => {
   const isBigPlan = msg.role === 'assistant' &&
     (/^#\s*Section\s*1/m.test(msg.content) || msg.content.length > 700);
+  // Progressive disclosure (Epic 3): raw JSON / tool dumps are collapsed behind a
+  // <details> so the conversation isn't flooded with technical noise.
+  const isTechnical = msg.role === 'assistant' &&
+    /^\s*[[{]/.test(msg.content) && /[}\]]\s*$/.test(msg.content) && msg.content.length > 60;
   const [expanded, setExpanded] = useState(false);
   // Vector 1: AI/web content is sanitized with DOMPurify BEFORE it can reach the
   // dangerouslySetInnerHTML sinks below — neutralizes injected <script>, <img
@@ -143,6 +151,24 @@ const MemoizedMessage = React.memo(({ msg }) => {
     () => (isBigPlan && !expanded ? '' : sanitizeHtml(renderMarkdown(msg.content))),
     [msg.content, isBigPlan, expanded]
   );
+
+  // Raw structured payload → render as escaped text inside a collapsible <details>.
+  // React escapes string children, so no dangerouslySetInnerHTML is needed here.
+  if (isTechnical) {
+    return (
+      <div className="bubble bubble-agent">
+        <details>
+          <summary style={{ cursor: 'pointer', fontWeight: 600, fontSize: 13, opacity: 0.85 }}>
+            View Technical Details
+          </summary>
+          <pre style={{ marginTop: 10, maxHeight: 320, overflow: 'auto', fontSize: 12,
+                        whiteSpace: 'pre-wrap', wordBreak: 'break-word', opacity: 0.9 }}>
+            {msg.content}
+          </pre>
+        </details>
+      </div>
+    );
+  }
 
   if (isBigPlan) {
     return (
@@ -245,10 +271,11 @@ function SplashScreen({ onEnter }) {
   useEffect(() => { const t = setTimeout(() => setVisible(true), 60); return () => clearTimeout(t); }, []);
 
   const handleGoogleSuccess = (credentialResponse) => {
-    // Decode the JWT to get user info (sub, name, email, picture)
+    // Decode the JWT for display fields; pass the RAW credential through so the
+    // backend can verify it server-side and mint the signed session cookie (Vector 3).
     const payload = JSON.parse(atob(credentialResponse.credential.split('.')[1]));
     setLeaving(true);
-    setTimeout(() => onEnter({ type: 'google', sub: payload.sub, name: payload.name, email: payload.email, picture: payload.picture }), 700);
+    setTimeout(() => onEnter({ type: 'google', credential: credentialResponse.credential, sub: payload.sub, name: payload.name, email: payload.email, picture: payload.picture }), 700);
   };
 
   const handleGuest = () => {
@@ -428,7 +455,7 @@ export default function App() {
 
   // ── Live log SSE connection ──────────────────────────────────────────────
   useEffect(() => {
-    const es = new EventSource(`${BASE_URL}/logs/stream`);
+    const es = new EventSource(`${BASE_URL}/logs/stream`, { withCredentials: true });
     logEsRef.current = es;
     es.onmessage = (e) => {
       try {
@@ -448,7 +475,7 @@ export default function App() {
 
   const fetchState = useCallback(async (sid) => {
     try {
-      const r = await fetch(`${BASE_URL}/session/${sid}/state`);
+      const r = await fetch(`${BASE_URL}/session/${sid}/state`, { credentials: 'include' });
       if (!r.ok) return;
       const data = await r.json();
       const vals = data.values || {};
@@ -518,13 +545,21 @@ export default function App() {
 
   const handleDelete = async (sid, e) => {
     e.stopPropagation();
-    try { await fetch(`${BASE_URL}/session/${sid}`, { method: 'DELETE' }); } catch { /* ignore network failures */ }
-    setSessions(prev => {
-      const updated = prev.filter(s => s !== sid);
-      persistSessions(updated);
-      return updated;
-    });
-    if (sid === activeSession) handleNewPlan();
+    // Optimistic: remove from the list immediately, then confirm with the server.
+    const prevSessions = sessions;
+    const optimistic = sessions.filter(s => s !== sid);
+    setSessions(optimistic);
+    persistSessions(optimistic);
+    try {
+      const res = await fetch(`${BASE_URL}/session/${sid}`, { method: 'DELETE', credentials: 'include' });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      if (sid === activeSession) handleNewPlan();
+    } catch {
+      // Rollback — restore the session we optimistically removed.
+      setSessions(prevSessions);
+      persistSessions(prevSessions);
+      showToast('Could not delete that trip — restored it.');
+    }
   };
 
   const handleStartEdit = (sid, e) => { e.stopPropagation(); setEditingSession(sid); setEditValue(sessionNames[sid] || sid.substring(0, 8) + '…'); };
@@ -533,18 +568,30 @@ export default function App() {
     setEditingSession(null);
     if (!editValue.trim()) return;
     const finalName = editValue.trim();
-    setSessionNames(prev => {
-      const updated = { ...prev, [sid]: finalName };
-      persistSessionNames(updated);
-      return updated;
-    });
-    try { await fetch(`${BASE_URL}/session/${sid}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: finalName }) }); } catch { /* ignore network failures */ }
+    // Optimistic: apply the new name immediately, capture the old one for rollback.
+    const prevName = sessionNames[sid];
+    const optimistic = { ...sessionNames, [sid]: finalName };
+    setSessionNames(optimistic);
+    persistSessionNames(optimistic);
+    try {
+      const res = await fetch(`${BASE_URL}/session/${sid}`, { method: 'PATCH', credentials: 'include', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: finalName }) });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    } catch {
+      // Rollback — revert to the previous display name.
+      setSessionNames(prev => {
+        const reverted = { ...prev };
+        if (prevName === undefined) delete reverted[sid]; else reverted[sid] = prevName;
+        persistSessionNames(reverted);
+        return reverted;
+      });
+      showToast('Rename failed — reverted.');
+    }
   };
 
   const handleReset = async () => {
     if (!window.confirm('Are you sure you want to clear your local trips?')) return;
     for (const sid of sessions) {
-      try { await fetch(`${BASE_URL}/session/${sid}`, { method: 'DELETE' }); } catch { /* ignore network failures */ }
+      try { await fetch(`${BASE_URL}/session/${sid}`, { method: 'DELETE', credentials: 'include' }); } catch { /* ignore network failures */ }
     }
     setSessions([]);
     localStorage.removeItem(sessionStorageKey);
@@ -587,7 +634,7 @@ export default function App() {
       // Vector 4: attach the Turnstile token so the backend can verify it (no-op
       // when TURNSTILE_SECRET/site key is unset). SSE uses a GET, so it rides as a query param.
       const captchaParam = captchaToken ? `&captcha=${encodeURIComponent(captchaToken)}` : '';
-      const res = await fetch(`${BASE_URL}/chat/stream/${activeSession}?message=${encodeURIComponent(userContent)}${captchaParam}`, { signal: controller.signal });
+      const res = await fetch(`${BASE_URL}/chat/stream/${activeSession}?message=${encodeURIComponent(userContent)}${captchaParam}`, { signal: controller.signal, credentials: 'include' });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const reader = res.body.getReader(); const decoder = new TextDecoder(); let buffer = '';
       while (true) {
@@ -626,9 +673,18 @@ export default function App() {
   // Vector 4: Cloudflare Turnstile token, set by the widget below; sent on the chat request.
   const [captchaToken, setCaptchaToken] = useState(null);
 
+  // ── Toast (Epic 3 — optimistic-UI rollback feedback) ──────────────────────
+  const [toast, setToast] = useState(null);   // { kind: 'error'|'info', msg }
+  const toastTimer = useRef(null);
+  const showToast = useCallback((msg, kind = 'error') => {
+    setToast({ msg, kind });
+    if (toastTimer.current) clearTimeout(toastTimer.current);
+    toastTimer.current = setTimeout(() => setToast(null), 3500);
+  }, []);
+
   const handleSend = e => {
     if (e) e.preventDefault();
-    if (!prompt.trim() || nodeState.isLoading || graphPaused) return;
+    if (!prompt.trim() || nodeState.isLoading || graphPaused) return;   // inline validation: no empty/whitespace submit
     executeChat(prompt.trim());
   };
 
@@ -660,18 +716,24 @@ export default function App() {
         return;
     }
 
-    dispatchNode({ type: 'SET_HITL' });
+    // Optimistic: hide the review card the instant the user decides, so the UI
+    // never feels like it's hanging on the resume round-trip. Roll back if it fails.
+    setHitlPending(false);
     setShowUpdateInput(false);
+    dispatchNode({ type: 'SET_HITL' });
     // hitl_approval_node expects decision values "approved"|"edit"|"cancelled",
     // not the UI's "approve"/"reject"/"cancel" action names.
     const decisionMap = { approve: 'approved', reject: 'edit', cancel: 'cancelled' };
     try {
-      const res = await fetch(`${BASE_URL}/session/${activeSession}/resume`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: decisionMap[action] || action, feedback }) });
+      const res = await fetch(`${BASE_URL}/session/${activeSession}/resume`, { method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: decisionMap[action] || action, feedback }) });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = await res.json();
       if (data.reply) setMessages(prev => [...prev, { role: 'assistant', content: data.reply }]);
       setHitlPending(data.hitl || false); setFeedback('');
     } catch {
-      setMessages(prev => [...prev, { role: 'assistant', content: 'Resume action failed.' }]);
+      // Rollback — bring the review card back so the user can retry the decision.
+      setHitlPending(true);
+      showToast('That action didn’t go through — please try again.');
     }
     finally {
       dispatchNode({ type: 'DONE' });
@@ -785,7 +847,19 @@ export default function App() {
   return (
     <GoogleOAuthProvider clientId={GOOGLE_CLIENT_ID}>
     <>
-      {showSplash && <SplashScreen onEnter={(user) => {
+      {showSplash && <SplashScreen onEnter={async (user) => {
+        // Vector 3: establish the signed HTTP-only session cookie BEFORE any
+        // session-scoped fetch/SSE fires (state, chat, resume now require it).
+        try {
+          await fetch(`${BASE_URL}/auth/session`, {
+            method: 'POST',
+            credentials: 'include',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(
+              user.type === 'google' ? { credential: user.credential } : { guest: true }
+            ),
+          });
+        } catch { /* offline/dev: proceed; protected calls will 401 until reachable */ }
         setCurrentUser(user);
         if (user.type === 'google') {
           // Restore or create a session namespaced to this Google user
@@ -1130,6 +1204,19 @@ export default function App() {
             {/* Messages */}
             <div ref={messagesScrollRef} onScroll={handleMessagesScroll} style={{ flex: 1, overflowY: 'auto', display: 'flex', flexDirection: 'column', padding: '28px 0' }}>
               <div style={{ maxWidth: 720, width: '100%', margin: '0 auto', padding: '0 24px', display: 'flex', flexDirection: 'column', gap: 22 }}>
+
+                {/* Empty state — welcoming hero above the onboarding pills (Epic 3) */}
+                {!hasStartedChat && messages.length === 0 && (
+                  <div className="fade-up" style={{ textAlign: 'center', padding: '8px 0 4px' }}>
+                    <div style={{ fontSize: 40, lineHeight: 1, marginBottom: 10 }}>🧭</div>
+                    <h2 style={{ fontSize: 24, fontWeight: 800, letterSpacing: '-0.02em', color: t.text, margin: '0 0 6px' }}>
+                      Plan your next adventure
+                    </h2>
+                    <p style={{ fontSize: 14, color: t.muted, margin: '0 auto', maxWidth: 420, lineHeight: 1.5 }}>
+                      Tell me where you’re headed — or pick a starter below and I’ll build a full itinerary, flights, stays and a live map.
+                    </p>
+                  </div>
+                )}
 
                 {/* Onboarding flow */}
                 {!hasStartedChat && messages.length === 0 && obMessages.map((m, i) => (
@@ -1831,6 +1918,26 @@ export default function App() {
             })}
             <div ref={logsEndRef} />
           </div>
+        </div>
+      )}
+
+      {/* ── Toast (Epic 3 — optimistic-UI rollback / error feedback) ── */}
+      {toast && (
+        <div
+          role="status"
+          aria-live="polite"
+          onClick={() => setToast(null)}
+          style={{
+            position: 'fixed', bottom: 24, left: '50%', transform: 'translateX(-50%)',
+            zIndex: 4000, maxWidth: 420, padding: '12px 18px', borderRadius: 12, cursor: 'pointer',
+            fontSize: 13.5, fontWeight: 600, color: '#fff', fontFamily: "'Outfit', sans-serif",
+            background: toast.kind === 'error' ? 'rgba(185, 28, 28, 0.96)' : 'rgba(2, 132, 199, 0.96)',
+            boxShadow: '0 8px 28px rgba(0,0,0,0.35)', backdropFilter: 'blur(8px)',
+            display: 'flex', alignItems: 'center', gap: 10,
+          }}
+        >
+          <span>{toast.kind === 'error' ? '⚠️' : 'ℹ️'}</span>
+          <span>{toast.msg}</span>
         </div>
       )}
     </>

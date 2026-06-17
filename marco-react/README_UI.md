@@ -111,19 +111,34 @@ All app state lives in `App.jsx` via React hooks (no external store):
 
 The plan-review card maps UI actions to the backend's decision vocabulary (`approve → approved`, `reject → edit`, `cancel → cancelled`) and posts to `POST /session/{id}/resume`. The backend resumes the **paused** LangGraph run via a `Command`/`GraphInterrupt` against the same checkpoint — so approve/edit/cancel from the browser is identical to the CLI's `[A]/[E]/[C]` prompt. A cache-hit awaiting approval is handled as a distinct, no-resume path (resolved locally + recorded in `localStorage`).
 
+### Authentication & cookie wiring (Vector 3)
+
+Every visitor — Google **or** guest — is authenticated by a signed, **HTTP-only** session cookie issued by the backend. The flow:
+
+1. On the splash screen, "Sign in with Google" passes the **raw Google credential** through, and "Continue as Guest" sets `guest: true`.
+2. `onEnter` is `async`: it **`await`s** `POST /auth/session` (`credentials: 'include'`) to establish the cookie **before** setting `activeSession` — so no session-scoped fetch/SSE fires unauthenticated.
+3. **Every** backend call then sends the cookie: `credentials: 'include'` on `fetch`, `withCredentials: true` on the log `EventSource`.
+
+Because the cookie is `HttpOnly`, JS never sees it (an XSS foothold can't steal the session); the backend enforces **claim-on-first-use ownership**, so a request for another user's `session_id` returns **403**. The cookie is read-only client state — there is no token in `localStorage`.
+
+> **Same-site requirement (dev).** `BASE_URL` defaults to `http://localhost:8000` (not `127.0.0.1`) so the API is **same-site** with the Vite origin (`localhost:5173`); a `SameSite=Lax` cookie is then sent over plain HTTP with no TLS. For cross-site production set `COOKIE_SAMESITE=none` + `COOKIE_SECURE=true` (HTTPS) and `FRONTEND_ORIGIN` on the backend.
+
 ---
 
 ## 6. Backend Endpoints Consumed
 
+All calls send credentials (`credentials: 'include'` / `withCredentials: true`); session-scoped routes are **owner-checked** (403 on mismatch).
+
 | Method · Path | Used for |
 |---|---|
-| `GET /chat/stream/{session_id}?message=` | SSE — stream graph node events + final reply |
+| `POST /auth/session` | Exchange Google credential **or** `guest:true` → signed HTTP-only cookie (called first, on entry) |
+| `GET /chat/stream/{session_id}?message=` | SSE — stream graph node events + final reply (rate-limited, captcha-gated, owner-checked) |
 | `GET /logs/stream` | SSE — live backend log feed |
-| `GET /session/{id}/state` | Canonical graph state re-sync |
-| `POST /session/{id}/resume` | HITL approve / edit / cancel (LangGraph `Command`) |
-| `GET /sessions` · `DELETE /session/{id}` · `DELETE /sessions` · `PATCH /session/{id}` | Session list / delete / rename |
+| `GET /session/{id}/state` | Canonical graph state re-sync (owner-checked) |
+| `POST /session/{id}/resume` | HITL approve / edit / cancel (LangGraph `Command`, owner-checked) |
+| `GET /sessions` · `DELETE /session/{id}` · `DELETE /sessions` · `PATCH /session/{id}` | Session list (own only) / delete / rename — owner-checked |
 
-> **Security note.** The backend applies its full Zero-Trust pipeline + `output_sanitizer` before content reaches this UI (see [SECURITY.md](../SECURITY.md)). The booking/routing links rendered here are plain `https` deep links produced by deterministic builders; the client markdown renderer only emits a small, fixed tag set.
+> **Security note.** The backend applies its full Zero-Trust pipeline + `output_sanitizer` before content reaches this UI (see [SECURITY.md](../SECURITY.md) §10). As a client backstop, **DOMPurify** (`src/sanitize.js`) sanitizes every AI/web string before it hits `dangerouslySetInnerHTML` or a Leaflet tooltip; the booking/routing links rendered here are plain `https` deep links from deterministic builders.
 
 ---
 
@@ -131,12 +146,14 @@ The plan-review card maps UI actions to the backend's decision vocabulary (`appr
 
 ```bash
 # Terminal 1 — backend (from repo root)
-python -m uvicorn src.api.main:app --reload      # → http://127.0.0.1:8000
+python -m uvicorn src.api.main:app --reload      # → http://localhost:8000
 
 # Terminal 2 — frontend
 cd marco-react
 npm install
 npm run dev                                       # → http://localhost:5173
 ```
+
+> Use `http://localhost:8000` (the default `BASE_URL`), not `127.0.0.1:8000`, so the session cookie is same-site with the UI. Override with `VITE_API_URL` in other environments.
 
 Set `VITE_API_URL` if the backend is not on `127.0.0.1:8000`. Build for production with `npm run build` (output in `dist/`); `vercel.json` is present for static deployment.
