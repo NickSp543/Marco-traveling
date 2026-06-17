@@ -763,18 +763,15 @@ async def fetch_local_transport_live(city: str) -> str:
         **structured,
     }
 
-    # Enrich with live Tavily snippet if available
-    api_key = os.getenv("TAVILY_API_KEY", "")
-    if api_key and not api_key.startswith("your_"):
+    # Enrich with live search snippet (Serper primary, Tavily fallback)
+    if settings.serper_api_key or settings.tavily_api_key:
         query = f"public transport {city_clean} 2025 prices day pass metro"
         try:
-            search = TavilySearchResults(max_results=1, tavily_api_key=api_key)
-            live = await asyncio.to_thread(search.invoke, query)
-            if live:
-                snippet = live[0].get("content", "")[:300].strip()
-                if snippet:
-                    result["live_update"] = snippet
-                    result["source"] = "curated + live"
+            live_text = await _web_search(query)
+            if live_text and "unavailable" not in live_text:
+                snippet = live_text[:300].strip()
+                result["live_update"] = snippet
+                result["source"] = "curated + live"
         except Exception:
             pass
 
