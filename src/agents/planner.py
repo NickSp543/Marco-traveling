@@ -19,6 +19,8 @@ cache_miss
 
 import asyncio
 import concurrent.futures
+import json
+import re
 from typing import Dict, List, Optional, Set
 
 from langchain_core.messages import AIMessage
@@ -50,6 +52,7 @@ from src.services.plan_generator import generate_final_plan
 from src.services.planner_result_parser import build_structured_tool_results
 from src.services.security_scorecard import scorecard
 from src.utils.logger import get_logger
+from src.utils.timing import atimed, record
 
 logger = get_logger("planner")
 
@@ -239,9 +242,10 @@ async def _run_master_planner_async(state: AgentState) -> dict:
         vetted_field_hashes=vetted_field_hashes,
         iteration_count=iteration_count,
     )
-    _enrichment_raw, initial_task_results = await asyncio.gather(
-        _enrich_coro, _subagent_coro, return_exceptions=True
-    )
+    async with atimed("planner.wave1_enrich+subagents"):
+        _enrichment_raw, initial_task_results = await asyncio.gather(
+            _enrich_coro, _subagent_coro, return_exceptions=True
+        )
 
     if isinstance(_enrichment_raw, Exception):
         logger.warning(
@@ -291,13 +295,18 @@ async def _run_master_planner_async(state: AgentState) -> dict:
     # any enrichment-derived field that newly appeared in merged_context (e.g.
     # destination_country) has no cached hash and IS scanned (Task 1.3). Inbound
     # checks always run on the new tool outputs inside WebSupervisor.dispatch().
-    task_results = await run_sub_agents_async(
-        context=merged_context,
-        existing_results=combined_existing_results,
-        allowed_tasks=allowed_tasks,
-        vetted_field_hashes=vetted_field_hashes,
-        iteration_count=iteration_count,
-    )
+    async with atimed("planner.wave2_subagents"):
+        task_results = await run_sub_agents_async(
+            context=merged_context,
+            existing_results=combined_existing_results,
+            allowed_tasks=allowed_tasks,
+            vetted_field_hashes=vetted_field_hashes,
+            iteration_count=iteration_count,
+            # Wave 2 only needs to pick up DB tasks that enrichment unlocked
+            # (e.g. fetch_weather via travel_month). The expensive web ReAct
+            # agents already ran in wave 1 and gain nothing from enrichment.
+            skip_web_tier=True,
+        )
 
     updates = _build_preference_state_updates(state, enrichment_result.preference_updates)
     # Persist the field-level vetting cache (Task 1.3) — operator.ior merges it
@@ -345,12 +354,14 @@ async def _run_master_planner_async(state: AgentState) -> dict:
         return updates
 
     # Happy path: web fallback → cost calc → single dependency graph computation.
-    task_results = await fill_missing_with_web(merged_context, task_results)
+    async with atimed("planner.fill_missing_with_web"):
+        task_results = await fill_missing_with_web(merged_context, task_results)
 
-    cost_result = await calculate_cost_if_possible(
-        context=merged_context,
-        task_results=task_results,
-    )
+    async with atimed("planner.calculate_cost"):
+        cost_result = await calculate_cost_if_possible(
+            context=merged_context,
+            task_results=task_results,
+        )
     if cost_result:
         task_results[PlannerTaskType.CALCULATE_TRIP_COST.value] = cost_result
 
@@ -391,15 +402,16 @@ async def _run_master_planner_async(state: AgentState) -> dict:
         updates["hitl_decision"] = ""
         return updates
 
-    final_answer, final_plan = await generate_final_plan(
-        context=merged_context,
-        dependency_result=final_dependency_result,
-        task_results=task_results,
-        planning_mode=planning_mode,
-        hitl_feedback=hitl_feedback,
-        critic_issues=critic_issues,
-        critic_suggestions=critic_suggestions,
-    )
+    async with atimed("planner.generate_final_plan"):
+        final_answer, final_plan = await generate_final_plan(
+            context=merged_context,
+            dependency_result=final_dependency_result,
+            task_results=task_results,
+            planning_mode=planning_mode,
+            hitl_feedback=hitl_feedback,
+            critic_issues=critic_issues,
+            critic_suggestions=critic_suggestions,
+        )
 
     used_web_source = final_plan.used_web_source or any(
         isinstance(v, str) and v.startswith("[Web source]")
@@ -438,6 +450,7 @@ async def run_sub_agents_async(
     allowed_tasks: Optional[Set[str]] = None,
     vetted_field_hashes: Optional[Dict[str, str]] = None,
     iteration_count: int = 0,
+    skip_web_tier: bool = False,
 ) -> Dict[str, str]:
     """
     Delegates to WebSupervisor, which coordinates both tiers:
@@ -462,6 +475,7 @@ async def run_sub_agents_async(
         allowed_tasks=allowed_tasks,
         vetted_field_hashes=vetted_field_hashes,
         iteration_count=iteration_count,
+        skip_web_tier=skip_web_tier,
     )
 
 
@@ -537,24 +551,37 @@ _DEFAULT_HITL_QUESTION = (
 )
 
 
+def _money_value(value) -> Optional[float]:
+    if value in (None, ""):
+        return None
+    try:
+        return float(re.sub(r"[^0-9.-]", "", str(value)))
+    except (TypeError, ValueError):
+        return None
+
+
+def _cost_total_from_result(cost_result: Optional[str]) -> Optional[float]:
+    if not cost_result:
+        return None
+    try:
+        cost = json.loads(cost_result)
+    except (ValueError, TypeError):
+        return None
+    if not isinstance(cost, dict):
+        return None
+    for key in ("total_estimate", "total_estimated", "estimated_total", "total_cost", "total"):
+        total = _money_value(cost.get(key))
+        if total is not None:
+            return total
+    return None
+
+
 def _check_budget_exceeded(context: TripContext, cost_result: Optional[str]) -> bool:
     """Returns True when the cheapest estimated trip cost exceeds the user's budget."""
-    if context.total_budget is None or not cost_result:
+    if context.total_budget is None:
         return False
-    try:
-        import json as _j
-        cost = _j.loads(cost_result)
-        total_str = (
-            cost.get("total_estimate", "")
-            or cost.get("total_estimated", "")
-            or cost.get("total", "")
-        )
-        if not total_str:
-            return False
-        total_val = float(str(total_str).lstrip("$").replace(",", ""))
-        return total_val > context.total_budget
-    except (ValueError, TypeError, KeyError):
-        return False
+    total_val = _cost_total_from_result(cost_result)
+    return bool(total_val is not None and total_val > context.total_budget)
 
 
 def _build_over_budget_message(context: TripContext, cost_result: Optional[str]) -> str:
@@ -568,11 +595,12 @@ def _build_over_budget_message(context: TripContext, cost_result: Optional[str])
     hotel_str = ""
     if cost_result:
         try:
-            import json as _j
-            cost = _j.loads(cost_result)
+            cost = json.loads(cost_result)
             total_str = (
                 cost.get("total_estimate", "")
                 or cost.get("total_estimated", "")
+                or cost.get("estimated_total", "")
+                or cost.get("total_cost", "")
                 or cost.get("total", "")
                 or "—"
             )

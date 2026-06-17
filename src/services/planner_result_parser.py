@@ -295,7 +295,11 @@ def parse_cost_result(
         within_budget = total_cost <= context.total_budget
 
     return CostResult(
-        flight_price=clean_money_value(data.get("flight_price")),
+        flight_price=(
+            clean_money_value(data.get("flight_price"))
+            or clean_money_value(data.get("flight_cost"))
+            or clean_money_value(data.get("flight"))
+        ),
         hotel_price_per_night=clean_money_value(data.get("hotel_price_per_night")),
         duration_days=as_int(data.get("duration_days")) or context.duration_days,
         total_cost=total_cost,

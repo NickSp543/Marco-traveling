@@ -26,6 +26,7 @@ import random
 import re
 import sqlite3
 import threading
+import time
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -175,7 +176,25 @@ def _get_embedding_model() -> SentenceTransformer:
     if _embedding_model is None:
         with _embedding_model_lock:
             if _embedding_model is None:
-                _embedding_model = SentenceTransformer(_EMBEDDING_MODEL_NAME)
+                model = SentenceTransformer(_EMBEDDING_MODEL_NAME, local_files_only=True)
+                try:
+                    import torch
+                    _device = str(next(model[0].auto_model.parameters()).device)
+                    if _device == "cpu":
+                        model[0].auto_model = torch.quantization.quantize_dynamic(
+                            model[0].auto_model,
+                            {torch.nn.Linear},
+                            dtype=torch.qint8,
+                        )
+                        logger.info("Embedding model quantized (INT8, CPU).")
+                    else:
+                        logger.info(
+                            "Skipping INT8 quantization — model on %s (quantization is CPU-only).",
+                            _device,
+                        )
+                except Exception as exc:
+                    logger.warning("INT8 quantization skipped: %s", exc)
+                _embedding_model = model
 
     return _embedding_model
 
@@ -606,6 +625,7 @@ def find_cached_answer(
     Returns HIT if the best cosine similarity is at least threshold.
     Otherwise returns MISS.
     """
+    _t_total = time.perf_counter()
     initialize_cache_db()
 
     # Normalize once here; pass it to find_exact_cached_answer so the regex
@@ -613,8 +633,11 @@ def find_cached_answer(
     normalized_query = normalize_query(query)
 
     # Exact match is the fast path — run it before any cleanup overhead.
+    _t_exact = time.perf_counter()
     exact_result = find_exact_cached_answer(query=query, route=route, _normalized=normalized_query)
+    logger.info("cache_timing exact_match=%.1fms", (time.perf_counter() - _t_exact) * 1000)
     if exact_result.status == CacheStatus.HIT:
+        logger.info("cache_timing total=%.1fms (exact hit)", (time.perf_counter() - _t_total) * 1000)
         return exact_result
 
     # Housekeeping: TTL and valid_until correctness are enforced by WHERE clauses,
@@ -629,7 +652,9 @@ def find_cached_answer(
         normalized_query,
     )
 
+    _t_embed = time.perf_counter()
     query_embedding = embed_text(normalized_query)
+    logger.info("cache_timing embed=%.1fms", (time.perf_counter() - _t_embed) * 1000)
 
     # Compute coverage for threshold adjustment.
     # Destination + budget are enforced by SQLite pre-filtering; only duration
@@ -652,7 +677,9 @@ def find_cached_answer(
         except Exception as exc:
             logger.warning("Coverage computation failed — using base threshold: %s", exc)
 
+    _t_db = time.perf_counter()
     index_rows = _load_embedding_index(route=route, trip_context=trip_context)
+    logger.info("cache_timing db_load=%.1fms rows=%d", (time.perf_counter() - _t_db) * 1000, len(index_rows))
 
     if not index_rows:
         return CacheCheckResult(
@@ -728,7 +755,10 @@ def find_cached_answer(
             ttl_days=best_row.get("ttl_days"),
         )
 
-    logger.info("Semantic cache miss. best_score=%.4f effective_threshold=%.4f", best_score, effective_threshold)
+    logger.info(
+        "Semantic cache miss. best_score=%.4f effective_threshold=%.4f total=%.1fms",
+        best_score, effective_threshold, (time.perf_counter() - _t_total) * 1000,
+    )
 
     return CacheCheckResult(
         status=CacheStatus.MISS,

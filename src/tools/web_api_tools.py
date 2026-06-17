@@ -20,6 +20,7 @@ from langchain_community.tools.tavily_search import TavilySearchResults
 from langchain_core.tools import tool
 
 from src.config.city_registry import CURRENCY_BY_COUNTRY as _CURRENCY_BY_COUNTRY
+from src.config.settings import settings
 from src.utils.logger import get_logger
 
 logger = get_logger("web_api_tools")
@@ -66,6 +67,142 @@ def _sanitize(text: str, field_name: str) -> str:
         logger.warning("web_api_tools. field=%s action=strip_special", field_name)
         cleaned = re.sub(r"[^a-zA-Z\s,\-\.]", "", cleaned)
     return cleaned
+
+
+# ── build_map_url ─────────────────────────────────────────────────────────────
+
+_MAPBOX_STATIC = "https://api.mapbox.com/styles/v1/mapbox/streets-v11/static"
+
+
+def build_map_url(lat: float, lng: float, label: str = "") -> dict:
+    """
+    Build map URLs from coordinates.
+
+    Always returns a Google Maps link (no key needed).
+    Also returns a Mapbox static image URL when MAPBOX_ACCESS_TOKEN is set.
+
+    Returns:
+        dict with keys: "google_maps" (clickable link), "static_image" (embeddable or None)
+    """
+    google_url = f"https://www.google.com/maps?q={lat},{lng}"
+    if label:
+        encoded = label.replace(" ", "+")
+        google_url = f"https://www.google.com/maps/search/{encoded}/@{lat},{lng},15z"
+
+    mapbox_token = os.getenv("MAPBOX_ACCESS_TOKEN", "")
+    static_image = None
+    if mapbox_token and not mapbox_token.startswith("your_") and not mapbox_token.endswith("_here"):
+        pin = f"pin-s+e74c3c({lng},{lat})"
+        static_image = (
+            f"{_MAPBOX_STATIC}/{pin}/{lng},{lat},14,0/600x300"
+            f"?access_token={mapbox_token}"
+        )
+
+    return {"google_maps": google_url, "static_image": static_image}
+
+
+# ── geocode_place ─────────────────────────────────────────────────────────────
+
+_SERPER_PLACES_ENDPOINT = "https://google.serper.dev/places"
+
+
+@tool
+async def geocode_place(name: str, city: str) -> str:
+    """
+    Get precise GPS coordinates for a specific hotel or attraction.
+
+    Uses Serper.dev Places API (primary) for place-level accuracy,
+    falls back to OpenCage city-level geocoding when Serper is unavailable.
+
+    Args:
+        name: Place name (e.g. "Hotel Le Marais", "Eiffel Tower")
+        city: City the place is in (e.g. "Paris")
+    """
+    try:
+        name_clean = _sanitize(name, "name")
+        city_clean = _sanitize(city, "city")
+    except ValueError as err:
+        return json.dumps({"status": "rejected", "reason": str(err)})
+
+    query = f"{name_clean} {city_clean}"
+
+    # ── Primary: Serper.dev Places ────────────────────────────────────────────
+    serper_key = settings.serper_api_key
+    if serper_key and not serper_key.endswith("_here") and not serper_key.startswith("your_"):
+        try:
+            async with httpx.AsyncClient() as client:
+                response = await client.post(
+                    _SERPER_PLACES_ENDPOINT,
+                    headers={"X-API-KEY": serper_key, "Content-Type": "application/json"},
+                    json={"q": query, "num": 1},
+                    timeout=5.0,
+                )
+            if response.status_code == 200:
+                places = response.json().get("places", [])
+                if places:
+                    place = places[0]
+                    lat = place.get("latitude")
+                    lng = place.get("longitude")
+                    if lat is not None and lng is not None:
+                        map_urls = build_map_url(lat, lng, label=name_clean)
+                        logger.info("geocode_place. source=serper name=%s lat=%s lng=%s", name_clean, lat, lng)
+                        return json.dumps({
+                            "status": "verified_live",
+                            "source": "serper_places",
+                            "name": name_clean,
+                            "city": city_clean,
+                            "lat": lat,
+                            "lng": lng,
+                            **map_urls,
+                        })
+        except Exception as exc:
+            logger.warning("geocode_place. serper=failed error=%s falling_back=opencage", exc)
+
+    # ── Fallback: OpenCage with place name ────────────────────────────────────
+    opencage_key = settings.opencage_api_key or os.getenv("OPENCAGE_API_KEY", "")
+    city_lower = city_clean.lower()
+    city_coords = _MOCK_COORDINATES.get(city_lower, {"lat": 0.0, "lng": 0.0})
+
+    if opencage_key and not opencage_key.endswith("_here") and not opencage_key.startswith("your_"):
+        try:
+            async with httpx.AsyncClient() as client:
+                response = await client.get(
+                    "https://api.opencagedata.com/geocode/v1/json",
+                    params={"q": query, "key": opencage_key, "limit": 1},
+                    timeout=4.0,
+                )
+            if response.status_code == 200:
+                results = response.json().get("results", [])
+                if results:
+                    geo = results[0].get("geometry", {})
+                    lat, lng = geo.get("lat", city_coords["lat"]), geo.get("lng", city_coords["lng"])
+                    map_urls = build_map_url(lat, lng, label=name_clean)
+                    logger.info("geocode_place. source=opencage name=%s lat=%s lng=%s", name_clean, lat, lng)
+                    return json.dumps({
+                        "status": "verified_live",
+                        "source": "opencage",
+                        "name": name_clean,
+                        "city": city_clean,
+                        "lat": lat,
+                        "lng": lng,
+                        **map_urls,
+                    })
+        except Exception as exc:
+            logger.warning("geocode_place. opencage=failed error=%s using=city_fallback", exc)
+
+    # ── Last resort: city-level coordinates ───────────────────────────────────
+    lat, lng = city_coords["lat"], city_coords["lng"]
+    map_urls = build_map_url(lat, lng, label=city_clean)
+    logger.info("geocode_place. source=city_fallback name=%s city=%s", name_clean, city_clean)
+    return json.dumps({
+        "status": "city_fallback",
+        "source": "static",
+        "name": name_clean,
+        "city": city_clean,
+        "lat": lat,
+        "lng": lng,
+        **map_urls,
+    })
 
 
 # ── geocode_location ──────────────────────────────────────────────────────────
@@ -293,38 +430,144 @@ async def fetch_country_metadata(country_name: str) -> str:
         })
 
 
-# ── Tavily search — shared logic + four domain-specific @tool wrappers ────────
+# ── Search engines — Serper.dev (primary) + Tavily (fallback) ────────────────
+#
+# Serper.dev returns Structured JSON optimised for LLM consumption (faster,
+# richer snippets, knowledge-graph summaries).  Tavily is the fallback when
+# the SERPER_API_KEY is absent or the request fails.
+#
+# Decision: use both keys when present → try Serper first; on any error fall
+# through to Tavily; surface a clear no-key message only when NEITHER key is
+# configured.  This lets the team compare quality/speed in logs and promotes
+# Serper to primary without breaking existing deployments.
 
 _TAVILY_QUERY_MAX = 200
+_SEARCH_QUERY_MAX = 200
+# Hard wall-clock cap on a single Tavily search. Without it a slow/unreachable
+# Tavily endpoint (or provider-side rate-limit backoff) can stall a web ReAct
+# agent for 60s+, which was a major source of tail latency. On timeout we return
+# the safe fallback and let the planner proceed on DB/static data.
+_TAVILY_TIMEOUT_SECONDS = 8.0
+# Cap per-result content so the ReAct LLM isn't fed huge documents (large input
+# tokens directly slow down each Groq round-trip).
+_TAVILY_CONTENT_CHARS = 1200
+_SERPER_ENDPOINT = "https://google.serper.dev/search"
+
+
+async def _serper_search(query: str) -> str:
+    """
+    Primary search via Serper.dev Google Search API.
+    Returns a formatted result string identical in shape to _tavily_search so
+    callers are interchangeable.
+    """
+    api_key = settings.serper_api_key
+    if not api_key or api_key.endswith("_here") or api_key.startswith("your_"):
+        raise ValueError("SERPER_API_KEY not configured")
+
+    try:
+        async with httpx.AsyncClient() as client:
+            response = await client.post(
+                _SERPER_ENDPOINT,
+                headers={"X-API-KEY": api_key, "Content-Type": "application/json"},
+                json={"q": query, "num": 3},
+                timeout=6.0,
+            )
+        if response.status_code != 200:
+            raise RuntimeError(f"Serper HTTP {response.status_code}")
+
+        data = response.json()
+        parts: list[str] = []
+
+        # Knowledge-graph answer (highest signal, LLM-friendly)
+        kg = data.get("knowledgeGraph", {})
+        if kg.get("description"):
+            parts.append(f"Summary: {kg['description']}")
+
+        # Answer box (featured snippet)
+        ab = data.get("answerBox", {})
+        if ab.get("answer") or ab.get("snippet"):
+            answer_text = ab.get("answer") or ab.get("snippet", "")
+            parts.append(f"Answer: {answer_text}")
+
+        # Organic results
+        for r in data.get("organic", [])[:3]:
+            url = r.get("link", "N/A")
+            snippet = r.get("snippet", "")
+            parts.append(f"Source: {url}\nContent: {snippet}")
+
+        if not parts:
+            return "Search Engine (Serper): query returned no results."
+
+        logger.info("_serper_search. status=ok query_len=%d results=%d", len(query), len(parts))
+        return "\n\n".join(parts)
+
+    except Exception as exc:
+        logger.warning("_serper_search. status=error error=%s", exc)
+        raise
 
 
 async def _tavily_search(query: str) -> str:
     """
-    Core Tavily search logic shared by all four Tavily-based tools.
-    Returns a formatted multi-result string or a safe fallback message.
+    Fallback search via Tavily.  Called when Serper is unavailable.
     """
-    api_key = os.getenv("TAVILY_API_KEY")
-    if not api_key or api_key.startswith("your_"):
-        return "Search Engine: live search unavailable — TAVILY_API_KEY not configured."
+    api_key = settings.tavily_api_key or os.getenv("TAVILY_API_KEY")
+    if not api_key or api_key.endswith("_here") or api_key.startswith("your_"):
+        raise ValueError("TAVILY_API_KEY not configured")
 
     try:
         search = TavilySearchResults(max_results=2, tavily_api_key=api_key)
-        # search.invoke() is synchronous — offload to thread pool.
-        results = await asyncio.to_thread(search.invoke, query)
-        if not results:
-            return "Search Engine: query returned no results."
-        return "\n\n".join(
-            f"Source: {r.get('url')}\nContent: {r.get('content')}" for r in results
+        # search.invoke() is synchronous — offload to thread pool, bounded by a
+        # hard timeout so one slow search can't stall the whole planner.
+        results = await asyncio.wait_for(
+            asyncio.to_thread(search.invoke, query),
+            timeout=_TAVILY_TIMEOUT_SECONDS,
         )
+        if not results:
+            return "Search Engine (Tavily): query returned no results."
+        return "\n\n".join(
+            f"Source: {r.get('url')}\nContent: {str(r.get('content') or '')[:_TAVILY_CONTENT_CHARS]}"
+            for r in results
+        )
+    except asyncio.TimeoutError:
+        logger.warning("_tavily_search. status=timeout seconds=%.1f", _TAVILY_TIMEOUT_SECONDS)
+        return "Search Engine: search timed out, falling back to offline data."
     except Exception as exc:
         logger.error("_tavily_search. status=exception error=%s", exc)
-        return "Search Engine: request failed, falling back to offline data."
+        raise
+
+
+async def _web_search(query: str) -> str:
+    """
+    Unified search entry-point: Serper.dev first, Tavily fallback.
+    Surfaces a single clear error only when both engines are unavailable.
+    """
+    # Try Serper (primary)
+    try:
+        return await _serper_search(query)
+    except ValueError:
+        # Key not configured — skip silently, try Tavily
+        pass
+    except Exception:
+        logger.info("_web_search. serper=failed falling_back=tavily")
+
+    # Try Tavily (fallback)
+    try:
+        return await _tavily_search(query)
+    except ValueError:
+        pass
+    except Exception:
+        logger.error("_web_search. tavily=failed no_fallback_available")
+
+    return (
+        "Search Engine: live search unavailable — "
+        "configure SERPER_API_KEY (primary) or TAVILY_API_KEY (fallback) in .env."
+    )
 
 
 @tool
 async def web_research_tavily(query: str) -> str:
-    """Execute a live Tavily web search and return ranked results."""
-    return await _tavily_search(query[:_TAVILY_QUERY_MAX])
+    """Execute a live web search (Serper.dev primary, Tavily fallback) and return ranked results."""
+    return await _web_search(query[:_SEARCH_QUERY_MAX])
 
 
 @tool
@@ -338,8 +581,8 @@ async def tavily_transport_search(query: str) -> str:
     Args:
         query: Destination or trip description to research.
     """
-    focused = f"travel transport flights visa {query}"[:_TAVILY_QUERY_MAX]
-    return await _tavily_search(focused)
+    focused = f"travel transport flights visa {query}"[:_SEARCH_QUERY_MAX]
+    return await _web_search(focused)
 
 
 @tool
@@ -353,8 +596,8 @@ async def tavily_reviews_search(query: str) -> str:
     Args:
         query: Destination or hotel name to research.
     """
-    focused = f"hotel reviews accommodation pricing {query}"[:_TAVILY_QUERY_MAX]
-    return await _tavily_search(focused)
+    focused = f"hotel reviews accommodation pricing {query}"[:_SEARCH_QUERY_MAX]
+    return await _web_search(focused)
 
 
 @tool
@@ -366,7 +609,7 @@ async def tavily_general_research(query: str) -> str:
     Args:
         query: Any free-text travel research question.
     """
-    return await _tavily_search(query[:_TAVILY_QUERY_MAX])
+    return await _web_search(query[:_SEARCH_QUERY_MAX])
 
 
 # ── fetch_live_flights (Amadeus API) ─────────────────────────────────────────
@@ -674,18 +917,15 @@ async def fetch_local_transport_live(city: str) -> str:
         **structured,
     }
 
-    # Enrich with live Tavily snippet if available
-    api_key = os.getenv("TAVILY_API_KEY", "")
-    if api_key and not api_key.startswith("your_"):
+    # Enrich with live search snippet (Serper primary, Tavily fallback)
+    if settings.serper_api_key or settings.tavily_api_key:
         query = f"public transport {city_clean} 2025 prices day pass metro"
         try:
-            search = TavilySearchResults(max_results=1, tavily_api_key=api_key)
-            live = await asyncio.to_thread(search.invoke, query)
-            if live:
-                snippet = live[0].get("content", "")[:300].strip()
-                if snippet:
-                    result["live_update"] = snippet
-                    result["source"] = "curated + live"
+            live_text = await _web_search(query)
+            if live_text and "unavailable" not in live_text:
+                snippet = live_text[:300].strip()
+                result["live_update"] = snippet
+                result["source"] = "curated + live"
         except Exception:
             pass
 

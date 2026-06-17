@@ -11,6 +11,11 @@ from typing import Dict, List
 
 from src.config.city_registry import CITY_BY_AIRPORT as _AIRPORT_CITY
 from src.models.trip_context import TripContext
+from src.services.booking_links import (
+    attraction_booking_url,
+    flight_booking_url,
+    hotel_booking_url,
+)
 from src.utils.logger import get_logger
 
 logger = get_logger("plan_formatter")
@@ -93,6 +98,15 @@ def build_db_section(context: TripContext, db_results: Dict[str, str], has_live_
             parts.append("- No confirmed flight records in database — see web data below.")
     else:
         parts.append("- No confirmed flight records in database — see web data below.")
+
+    # Booking deep-link for flights (Task 2.6) — always offered when route is known.
+    flight_link = flight_booking_url(
+        context.origin_airport or origin_city,
+        context.destination_city,
+        context.travel_start_date,
+    )
+    if flight_link:
+        parts.append(f"- 🔗 Book flights: [Google Flights]({flight_link})")
     parts.append("")
 
     # Hotels
@@ -103,10 +117,17 @@ def build_db_section(context: TripContext, db_results: Dict[str, str], has_live_
             hotels = json.loads(hotels_raw)
             if isinstance(hotels, list) and hotels:
                 for h in hotels[:5]:
+                    name = h.get("name", "—")
                     price = h.get("price_per_night", "—")
                     price_str = f"${price:.2f}" if isinstance(price, (int, float)) else f"${price}"
+                    # Booking deep-link per hotel (Task 2.6).
+                    link = hotel_booking_url(
+                        context.destination_city, name=name,
+                        checkin=context.travel_start_date, checkout=context.travel_end_date,
+                    )
+                    suffix = f"  — [Book]({link})" if link else ""
                     parts.append(
-                        f"- {h.get('name', '—')}: {price_str}/night ({h.get('stars', '—')} stars)"
+                        f"- {name}: {price_str}/night ({h.get('stars', '—')} stars){suffix}"
                     )
             else:
                 parts.append(f"- {hotels_raw}")
@@ -131,7 +152,11 @@ def build_db_section(context: TripContext, db_results: Dict[str, str], has_live_
     ]:
         raw = db_results.get(raw_key, "")
         if raw:
-            lines = formatter(raw)
+            # Activities get per-item booking deep-links (Task 2.6); others don't.
+            if raw_key == "fetch_activities":
+                lines = fmt_activities(raw, city=context.destination_city or "")
+            else:
+                lines = formatter(raw)
             if lines:
                 label = _CATEGORY_LABELS.get(raw_key, raw_key)
                 parts.append(f"*{label}*")
@@ -195,16 +220,20 @@ def build_db_section(context: TripContext, db_results: Dict[str, str], has_live_
 
 # ── Row formatters ────────────────────────────────────────────────────────────
 
-def fmt_activities(raw: str) -> List[str]:
+def fmt_activities(raw: str, city: str = "") -> List[str]:
     try:
         items = json.loads(raw)
         if not isinstance(items, list):
             return []
         out = []
         for a in items[:5]:
+            name = a.get("name", "—")
             price = a.get("price")
             price_str = f"${price:.0f}" if isinstance(price, (int, float)) and price else "Free"
-            out.append(f"- {a.get('name', '—')} ({a.get('category', '—')}): {price_str}")
+            # Booking deep-link per attraction (Task 2.6).
+            link = attraction_booking_url(name, city)
+            suffix = f"  — [Tickets]({link})" if link else ""
+            out.append(f"- {name} ({a.get('category', '—')}): {price_str}{suffix}")
         return out
     except (json.JSONDecodeError, TypeError):
         return [f"- {raw}"] if raw and not raw.startswith("No ") else []

@@ -51,6 +51,17 @@ _SCORE_PENALTY_PER_ISSUE = 2
 # Extra penalty when the plan exceeds the budget.
 _BUDGET_OVERAGE_PENALTY = 3
 
+# ── Time-based conflict thresholds (Task 2.4 — deterministic, no LLM) ─────────
+# All hours are local destination time, 24h clock. These encode the real-world
+# assumptions the conflict detector reasons about; tune here if hotel policy
+# assumptions change.
+_HOTEL_CHECKIN_HOUR = 15          # standard hotel check-in (3 PM)
+_LATE_ARRIVAL_HOUR = 22           # arrive at/after 22:00 → no realistic same-day activities
+_IMPOSSIBLE_CHECKIN_HOUR = 23     # arrive at/after 23:00 → budget-hotel reception may be closed
+_EARLY_ARRIVAL_HOUR = 6           # arrive before 06:00 → room not ready, long pre-check-in wait
+# Score penalty cap for time conflicts (advisory — never flips `passed`).
+_MAX_TIME_CONFLICT_PENALTY = 3
+
 
 # ── Cost extraction helpers ────────────────────────────────────────────────────
 
@@ -149,6 +160,108 @@ def _build_budget_breakdown(
         overage=overage,
         within_budget=within,
     )
+
+
+# ── Time-based conflict detection (Task 2.4) ────────────────────────────────────
+
+def _parse_clock_hour(value: Any) -> Optional[Tuple[int, int]]:
+    """
+    Extract (hour, minute) in 24h form from a flight time string.
+
+    Handles SerpAPI's "2026-07-17 08:05" and common "8:05 PM" / "20:05" forms.
+    Returns None when no valid clock time is present.
+    """
+    if not value or not isinstance(value, str):
+        return None
+    m = re.search(r"(\d{1,2}):(\d{2})\s*([AaPp][Mm])?", value)
+    if not m:
+        return None
+    hour = int(m.group(1))
+    minute = int(m.group(2))
+    ampm = (m.group(3) or "").lower()
+    if ampm == "pm" and hour != 12:
+        hour += 12
+    elif ampm == "am" and hour == 12:
+        hour = 0
+    if 0 <= hour <= 23 and 0 <= minute <= 59:
+        return hour, minute
+    return None
+
+
+def _detect_time_conflicts(raw_results: Dict[str, Any]) -> Tuple[List[str], List[str]]:
+    """
+    Deterministic time-based conflict detection (Task 2.4 — no LLM).
+
+    Reads the cheapest live flight's arrival clock time and flags itineraries
+    where the traveller is still in transit / cannot check in:
+
+      - arrival after _IMPOSSIBLE_CHECKIN_HOUR or before _EARLY_ARRIVAL_HOUR
+        → hotel check-in at an impossible hour
+      - arrival at/after _LATE_ARRIVAL_HOUR (or pre-dawn) → no day-1 activities
+      - arrival mid/late afternoon (>= check-in) → advisory: keep day-1 light
+
+    Returns (issues, suggestions). Empty lists when no flight time is available.
+    """
+    issues: List[str] = []
+    suggestions: List[str] = []
+
+    raw = raw_results.get("fetch_live_flights", "")
+    if not raw:
+        return issues, suggestions
+
+    try:
+        import json as _json
+        flights = _json.loads(raw)
+    except (ValueError, TypeError):
+        return issues, suggestions
+
+    if not isinstance(flights, list) or not flights:
+        return issues, suggestions
+
+    # Reason about the cheapest flight — the one the cost basis assumes.
+    def _price(f: dict) -> float:
+        p = f.get("price")
+        return float(p) if isinstance(p, (int, float)) else float("inf")
+
+    chosen = min(flights, key=_price)
+    arr = _parse_clock_hour(chosen.get("arrival_time", ""))
+    if not arr:
+        return issues, suggestions
+
+    hour, minute = arr
+    hhmm = f"{hour:02d}:{minute:02d}"
+    airline = chosen.get("airline") or "the selected flight"
+
+    impossible_checkin = hour >= _IMPOSSIBLE_CHECKIN_HOUR or hour < _EARLY_ARRIVAL_HOUR
+    late_arrival = hour >= _LATE_ARRIVAL_HOUR or hour < _EARLY_ARRIVAL_HOUR
+
+    if impossible_checkin:
+        issues.append(
+            f"Flight ({airline}) arrives at {hhmm} — hotel check-in may be "
+            f"impossible at that hour (standard check-in is "
+            f"{_HOTEL_CHECKIN_HOUR:02d}:00)."
+        )
+        suggestions.append(
+            f"Confirm late/early check-in with the hotel for a {hhmm} arrival, "
+            "or book the prior night so the room is guaranteed on arrival."
+        )
+
+    if late_arrival:
+        issues.append(
+            f"Flight arrives at {hhmm} — too late to schedule any day-1 "
+            "activities; the traveller is still in transit / checking in."
+        )
+        suggestions.append(
+            "Do not plan day-1 activities — start sightseeing on day 2."
+        )
+    elif hour >= _HOTEL_CHECKIN_HOUR:
+        # Afternoon arrival: not a hard conflict, just a tight day-1 window.
+        suggestions.append(
+            f"Flight arrives {hhmm}; keep day 1 light (one nearby activity at "
+            "most) — limited time after hotel check-in."
+        )
+
+    return issues, suggestions
 
 
 # ── Suggestion generators ──────────────────────────────────────────────────────
@@ -348,9 +461,20 @@ def critique_plan(state: Dict[str, Any]) -> CritiqueResult:
     else:
         reason = f"Plan passed budget check but has {len(missing_sections)} incomplete section(s)."
 
+    # ── 8. Time-based conflict detection (Task 2.4) ───────────────────────────
+    # Advisory only — appended after the budget/completeness reason is set, and
+    # it never flips `passed` (the planner cannot move a flight's arrival time,
+    # so blocking here would cause a non-converging replan loop).
+    time_conflicts, tc_suggestions = _detect_time_conflicts(raw_results)
+    if time_conflicts:
+        issues.extend(time_conflicts)
+        suggestions.extend(tc_suggestions)
+        score = max(0, score - min(len(time_conflicts), _MAX_TIME_CONFLICT_PENALTY))
+        reason = f"{reason}  ({len(time_conflicts)} schedule conflict(s) flagged.)"
+
     logger.info(
-        "Critic: passed=%s score=%d issues=%d suggestions=%d",
-        passed, score, len(issues), len(suggestions),
+        "Critic: passed=%s score=%d issues=%d suggestions=%d time_conflicts=%d",
+        passed, score, len(issues), len(suggestions), len(time_conflicts),
     )
 
     return CritiqueResult(
@@ -361,4 +485,5 @@ def critique_plan(state: Dict[str, Any]) -> CritiqueResult:
         suggestions=suggestions,
         budget=bd,
         completeness=completeness,
+        time_conflicts=time_conflicts,
     )

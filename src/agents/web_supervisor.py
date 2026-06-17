@@ -41,6 +41,7 @@ from src.agents.task_registry import get_web_agents, get_web_agents_for_tasks
 from src.config.settings import settings
 from src.models.trip_context import TripContext
 from src.utils.logger import get_logger
+from src.utils.timing import atimed, record
 
 logger = get_logger("web_supervisor")
 
@@ -152,6 +153,7 @@ class WebSupervisor:
         allowed_tasks: Optional[Set[Any]] = None,
         vetted_field_hashes: Optional[Dict[str, str]] = None,
         iteration_count: int = 0,
+        skip_web_tier: bool = False,
     ) -> Dict[str, str]:
         """
         Vets context, dispatches both tiers concurrently, inspects merged results.
@@ -261,13 +263,28 @@ class WebSupervisor:
             cyber_agent=self._cyber,      # enables per-agent record_outcome in DB tier
         )
 
-        web_coro = self._dispatch_web_agents(
-            context=vetted_context,
-            existing_results=existing_results,
-            allowed_tasks=allowed_tasks,
+        # ── Perf: skip the Tier 2 web ReAct agents on later waves ────────────
+        # The web agents (transport/stay/experience) depend only on
+        # destination_city, which is deterministic and already available on the
+        # first wave — context enrichment never unlocks new work for them. Any
+        # DB-section gaps are backfilled far more cheaply by
+        # plan_enricher.fill_missing_with_web. Re-running these ReAct loops on the
+        # second wave was the single largest source of wasted latency.
+        async def _no_web() -> Dict[str, str]:
+            return {}
+
+        web_coro = (
+            _no_web()
+            if skip_web_tier
+            else self._dispatch_web_agents(
+                context=vetted_context,
+                existing_results=existing_results,
+                allowed_tasks=allowed_tasks,
+            )
         )
 
-        db_new, web_new = await asyncio.gather(db_coro, web_coro, return_exceptions=True)
+        async with atimed("supervisor.dispatch_both_tiers", skip_web_tier=skip_web_tier):
+            db_new, web_new = await asyncio.gather(db_coro, web_coro, return_exceptions=True)
 
         merged_raw_results: Dict[str, str] = {**(existing_results or {})}
 
@@ -401,9 +418,23 @@ class WebSupervisor:
         async def _run_tracked(agent):
             name = getattr(agent, "agent_name", agent.__class__.__name__)
             mark_agent_started(name)
+            import time as _t
+            _start = _t.perf_counter()
             try:
-                return await agent.run(context=context)
+                # Per-agent wall-clock cap: the gather below waits for the slowest
+                # agent, so one stalled ReAct loop must not drag the whole wave.
+                return await asyncio.wait_for(
+                    agent.run(context=context),
+                    timeout=settings.web_agent_timeout_seconds,
+                )
+            except asyncio.TimeoutError:
+                logger.warning(
+                    "WebSupervisor: web agent timed out. agent=%s timeout=%.0fs action=skip",
+                    name, settings.web_agent_timeout_seconds,
+                )
+                raise  # handled per-agent by the gather (return_exceptions=True)
             finally:
+                record(f"webagent.{name}", (_t.perf_counter() - _start) * 1000)
                 mark_agent_done(name)
 
         results = await asyncio.gather(

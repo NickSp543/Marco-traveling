@@ -14,6 +14,9 @@ from pydantic import BaseModel
 from langgraph.errors import GraphInterrupt
 from langgraph.types import Command
 
+from src.utils.timing import set_request, record
+import time as _time
+
 try:
     from src.graph.workflow import graph as travel_graph
 except Exception as _graph_err:
@@ -24,15 +27,51 @@ except Exception as _graph_err:
 app = FastAPI(title="Marco Travel Agent API")
 
 @app.on_event("startup")
-async def _warm_models():
-    import threading
-    def _load():
+async def _init_db():
+    """Auto-initialize the travel database if it doesn't exist yet."""
+    from src.utils.logger import get_logger as _get_logger
+    _log = _get_logger("startup")
+    db_path = Path(__file__).parent.parent.parent / "data" / "travel_agency.db"
+    if not db_path.exists() or db_path.stat().st_size < 1000:
+        _log.info("Database missing or empty — running db_init...")
         try:
-            from src.services.semantic_cache import warm_embedding_model
+            from src.utils.db_init import create_travel_db
+            create_travel_db()
+            _log.info("Database initialized at %s", db_path)
+        except Exception as _e:
+            _log.error("db_init failed: %s", _e)
+
+
+@app.on_event("startup")
+async def _warm_models():
+    import asyncio
+    from src.utils.logger import get_logger as _get_logger
+    _startup_log = _get_logger("startup")
+
+    def _load():
+        t0 = time.perf_counter()
+        try:
+            from src.services.semantic_cache import warm_embedding_model, embed_text, normalize_query
             warm_embedding_model()
-        except Exception:
-            pass
-    threading.Thread(target=_load, daemon=True).start()
+            # Pre-encode strings of varying length so PyTorch JIT warms up
+            # across all realistic token-sequence lengths. Without this the first
+            # real user query triggers a 3-4 s JIT recompile even after model load.
+            _warmup_queries = [
+                "trip",
+                "plan a trip to paris",
+                "I want to plan a 5 day trip to Paris from TLV with a budget of 3000 dollars",
+                "plan me a 10 day honeymoon in Tokyo Japan flying from New York JFK budget 8000 dollars including hotels and activities",
+            ]
+            for q in _warmup_queries:
+                embed_text(normalize_query(q))
+            _startup_log.info(
+                "Embedding model ready. elapsed=%.1fs", time.perf_counter() - t0
+            )
+        except Exception as exc:
+            _startup_log.error("Embedding warm-up failed: %s", exc)
+
+    # Block startup until model is warm — /chat won't be served until ready.
+    await asyncio.to_thread(_load)
 
 # ── Health check (required by Railway) ───────────────────────────────────────
 @app.get("/")
@@ -109,7 +148,6 @@ def chat(request: ChatRequest):
     config = {"configurable": {"thread_id": request.session_id}}
     input_state = {
         "messages": [("user", request.message)],
-        "trip_context": None,
         "total_budget": None,
         "critic_attempts": 0,
         "force_replan": False,
@@ -157,7 +195,6 @@ def chat_stream(session_id: str, message: str):
     config = {"configurable": {"thread_id": session_id}}
     input_state = {
         "messages": [("user", message)],
-        "trip_context": None,
         "total_budget": None,
         "critic_attempts": 0,
         "force_replan": False,
@@ -168,6 +205,9 @@ def chat_stream(session_id: str, message: str):
     }
 
     def event_generator():
+        req_id = f"{session_id}:{int(_time.time())}"
+        set_request(req_id, message)
+        _req_start = _time.perf_counter()
         try:
             for chunk in travel_graph.stream(
                 input_state,
@@ -178,12 +218,14 @@ def chat_stream(session_id: str, message: str):
                     payload = json.dumps({"type": "node", "node": node_name})
                     yield f"data: {payload}\n\n"
 
+            record("request.total", (_time.perf_counter() - _req_start) * 1000)
             state = travel_graph.get_state(config)
             hitl = bool(state and state.next)
             reply = _last_ai_content(state)
             yield f"data: {json.dumps({'type': 'done', 'reply': reply, 'hitl': hitl, 'query': _get_planning_query(state), 'cache_matched_query': _get_cache_matched_query(state)})}\n\n"
 
         except GraphInterrupt:
+            record("request.total", (_time.perf_counter() - _req_start) * 1000)
             state = travel_graph.get_state(config)
             reply = _last_ai_content(state)
             yield f"data: {json.dumps({'type': 'done', 'reply': reply, 'hitl': True, 'query': _get_planning_query(state), 'cache_matched_query': _get_cache_matched_query(state)})}\n\n"
@@ -213,10 +255,11 @@ def resume_session(session_id: str, request: ResumeRequest):
         travel_graph.invoke(Command(resume=resume_value), config=config)
         state = travel_graph.get_state(config)
         reply = _last_ai_content(state) or "Plan updated."
-        
-        logger.info(f"RESUME_SESSION: Graph returned, cache_status={state.values.get('cache_status')}, next={list(state.next) if state.next else []}")
-        
-        return {"status": "success", "reply": reply}
+        is_hitl = bool(state and list(state.next))
+
+        logger.info(f"RESUME_SESSION: Graph returned, cache_status={state.values.get('cache_status')}, next={list(state.next) if state.next else []}, hitl={is_hitl}")
+
+        return {"status": "success", "reply": reply, "hitl": is_hitl}
 
     except GraphInterrupt:
         state = travel_graph.get_state(config)
@@ -294,9 +337,10 @@ def get_state(session_id: str):
     critique = safe_values.get("critique_result", {})
     if critique and isinstance(critique, dict):
         safe_values["critic_results"] = {
-            "score":       critique.get("score"),
-            "issues":      critique.get("issues", []),
-            "suggestions": critique.get("suggestions", []),
+            "score":          critique.get("score"),
+            "issues":         critique.get("issues", []),
+            "suggestions":    critique.get("suggestions", []),
+            "time_conflicts": critique.get("time_conflicts", []),  # Task 2.4
         }
 
     safe_values.setdefault("cache_status", "Cache Miss")

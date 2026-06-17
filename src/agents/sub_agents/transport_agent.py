@@ -95,11 +95,16 @@ class TransportAgent(BaseSubAgent):
                     "airline":  f["airline"],
                     "price":    f["price"],
                     "duration": f.get("duration", ""),
+                    # Clock times carried through for the critic's time-conflict
+                    # engine (Task 2.4); empty string when SerpAPI omits them.
+                    "departure_time": f.get("departure_time", ""),
+                    "arrival_time":   f.get("arrival_time", ""),
                     "source":   "Google Flights (live)",
                 }
                 for f in live
             ]
             result.raw_results["fetch_live_flights"] = _json.dumps(normalised, indent=2)
+            result.raw_results["fetch_flights"] = _json.dumps(normalised, indent=2)  # prevent wave-2 re-run
             logger.info(
                 "TransportAgent: %d live SerpAPI flights stored for %s -> %s",
                 len(live), context.origin_airport, context.destination_city,
