@@ -19,6 +19,7 @@ const Icons = {
   Flight: ({ size = 20 }) => <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="M17.8 19.2 16 11l3.5-3.5C21 6 21.5 4 21 3c-1-.5-3 0-4.5 1.5L13 8 4.8 6.2c-.5-.1-.9.2-1.1.6L3 8l6 5.8L7 17l-3-1-1.5 1.5L6 20l2.5 3.5L10 22l-1-3 3.2-2 5.8 6l1.2-.7c.4-.2.7-.6.6-1.1z"/></svg>,
   Hotel: ({ size = 20 }) => <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="M10 22v-6.57"/><path d="M12 11h.01"/><path d="M12 7h.01"/><path d="M14 15.43V22"/><path d="M15 16a5 5 0 0 0-6 0"/><path d="M16 11h.01"/><path d="M16 7h.01"/><path d="M8 11h.01"/><path d="M8 7h.01"/><rect x="4" y="2" width="16" height="20" rx="2"/></svg>,
   Sun: ({ size = 20 }) => <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></svg>,
+  Map: ({ size = 20 }) => <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><polygon points="3 6 9 3 15 6 21 3 21 18 15 21 9 18 3 21"/><line x1="9" y1="3" x2="9" y2="18"/><line x1="15" y1="6" x2="15" y2="21"/></svg>,
 };
 
 function renderMarkdown(text) {
@@ -1076,6 +1077,36 @@ export default function App() {
                       </div>
                     </div>
 
+                    {/* Map Card */}
+                    {(() => {
+                      const coords = agentState?.web_enrichment?.coordinates || agentState?.final_plan?.web_enrichment?.coordinates;
+                      const mapUrl  = agentState?.web_enrichment?.map_url    || agentState?.final_plan?.web_enrichment?.map_url;
+                      const dest    = agentState?.trip_context?.destination_city || agentState?.trip_context?.destination_country || 'Destination';
+                      if (!coords && !mapUrl) return null;
+                      return (
+                        <div className="dynamic-card" onClick={() => setActiveCard('map')} style={{ gridColumn: '1 / -1' }}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 4, color: '#8b5cf6' }}>
+                            <div style={{ background: 'rgba(139,92,246,0.12)', padding: 6, borderRadius: 8 }}><Icons.Map size={16} /></div>
+                            <span style={{ fontWeight: 600, fontSize: 14, color: t.text }}>Destination Map</span>
+                            <span style={{ marginLeft: 'auto', fontSize: 11, color: '#8b5cf6', fontWeight: 600 }}>{dest}</span>
+                          </div>
+                          {coords && (
+                            <div style={{ borderRadius: 10, overflow: 'hidden', height: 100, pointerEvents: 'none' }}>
+                              <iframe
+                                title="map-preview"
+                                src={`https://www.openstreetmap.org/export/embed.html?bbox=${coords.lng - 0.08},${coords.lat - 0.08},${coords.lng + 0.08},${coords.lat + 0.08}&layer=mapnik&marker=${coords.lat},${coords.lng}`}
+                                style={{ width: '100%', height: '100%', border: 'none' }}
+                                loading="lazy"
+                              />
+                            </div>
+                          )}
+                          <div style={{ marginTop: 8, paddingTop: 8, borderTop: `1px solid ${t.border}`, fontSize: 11, color: t.muted }}>
+                            Click to open full map view
+                          </div>
+                        </div>
+                      );
+                    })()}
+
                   </div>
                 </div>
               )}
@@ -1100,17 +1131,67 @@ export default function App() {
                   </button>
                   
                   <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 24 }}>
-                    <div style={{ 
-                      background: activeCard === 'fetch_flights' ? t.accentGlow : activeCard === 'fetch_hotels' ? `${t.amber}22` : `${t.green}22`, 
-                      color: activeCard === 'fetch_flights' ? t.accent : activeCard === 'fetch_hotels' ? t.amber : t.green, 
-                      padding: 10, borderRadius: 12 
+                    <div style={{
+                      background: activeCard === 'fetch_flights' ? t.accentGlow : activeCard === 'fetch_hotels' ? `${t.amber}22` : activeCard === 'map' ? 'rgba(139,92,246,0.12)' : `${t.green}22`,
+                      color: activeCard === 'fetch_flights' ? t.accent : activeCard === 'fetch_hotels' ? t.amber : activeCard === 'map' ? '#8b5cf6' : t.green,
+                      padding: 10, borderRadius: 12
                     }}>
-                       {activeCard === 'fetch_flights' ? <Icons.Flight size={24} /> : activeCard === 'fetch_hotels' ? <Icons.Hotel size={24} /> : <Icons.Sun size={24} />}
+                       {activeCard === 'fetch_flights' ? <Icons.Flight size={24} /> : activeCard === 'fetch_hotels' ? <Icons.Hotel size={24} /> : activeCard === 'map' ? <Icons.Map size={24} /> : <Icons.Sun size={24} />}
                     </div>
                     <h2 style={{ fontSize: 24, fontWeight: 700, color: t.text, margin: 0 }}>
-                      {{ fetch_flights: 'Flights', fetch_hotels: 'Accommodations', fetch_weather: 'Environment & Weather' }[activeCard] || activeCard} Details
+                      {{ fetch_flights: 'Flights', fetch_hotels: 'Accommodations', fetch_weather: 'Environment & Weather', map: 'Destination Map' }[activeCard] || activeCard} Details
                     </h2>
                   </div>
+
+                  {/* ── Map Modal Content ── */}
+                  {activeCard === 'map' && (() => {
+                    const coords = agentState?.web_enrichment?.coordinates || agentState?.final_plan?.web_enrichment?.coordinates;
+                    const mapUrl  = agentState?.web_enrichment?.map_url    || agentState?.final_plan?.web_enrichment?.map_url;
+                    const dest    = agentState?.trip_context?.destination_city || agentState?.trip_context?.destination_country || 'Destination';
+                    const googleUrl = coords ? `https://www.google.com/maps/search/${encodeURIComponent(dest)}/@${coords.lat},${coords.lng},14z` : mapUrl;
+                    return (
+                      <div>
+                        {coords && (
+                          <div style={{ borderRadius: 16, overflow: 'hidden', height: 340, marginBottom: 20, border: `1px solid ${t.border}` }}>
+                            <iframe
+                              title="destination-map"
+                              src={`https://www.openstreetmap.org/export/embed.html?bbox=${coords.lng - 0.08},${coords.lat - 0.08},${coords.lng + 0.08},${coords.lat + 0.08}&layer=mapnik&marker=${coords.lat},${coords.lng}`}
+                              style={{ width: '100%', height: '100%', border: 'none' }}
+                              loading="lazy"
+                            />
+                          </div>
+                        )}
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+                          {coords && (
+                            <div style={{ display: 'flex', gap: 12 }}>
+                              <div style={{ flex: 1, padding: '12px 16px', background: t.surface, borderRadius: 12, border: `1px solid ${t.border}` }}>
+                                <div style={{ fontSize: 11, color: t.muted, marginBottom: 4 }}>LATITUDE</div>
+                                <div style={{ fontWeight: 700, color: t.text, fontFamily: 'monospace' }}>{coords.lat?.toFixed(4)}</div>
+                              </div>
+                              <div style={{ flex: 1, padding: '12px 16px', background: t.surface, borderRadius: 12, border: `1px solid ${t.border}` }}>
+                                <div style={{ fontSize: 11, color: t.muted, marginBottom: 4 }}>LONGITUDE</div>
+                                <div style={{ fontWeight: 700, color: t.text, fontFamily: 'monospace' }}>{coords.lng?.toFixed(4)}</div>
+                              </div>
+                            </div>
+                          )}
+                          {googleUrl && (
+                            <a href={googleUrl} target="_blank" rel="noopener noreferrer" style={{
+                              display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8,
+                              padding: '14px 20px', background: '#4285F4', color: '#fff',
+                              borderRadius: 12, fontWeight: 600, fontSize: 14, textDecoration: 'none',
+                              transition: 'opacity 0.2s',
+                            }}
+                              onMouseEnter={e => e.currentTarget.style.opacity = '0.85'}
+                              onMouseLeave={e => e.currentTarget.style.opacity = '1'}
+                            >
+                              <Icons.Map size={16} />
+                              Open in Google Maps
+                            </a>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })()}
 
                   <div style={{ color: t.text, fontSize: 14, lineHeight: 1.7 }}>
                     {(() => {

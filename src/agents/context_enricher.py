@@ -20,6 +20,7 @@ The master planner should:
     4. merge enrichment result when it returns
 """
 
+import json
 import re
 from datetime import date, timedelta
 from typing import Optional
@@ -181,6 +182,31 @@ async def enrich_trip_context_async(
 
     except Exception as error:
         logger.warning("Context enrichment failed (non-critical, using deterministic context): %s", error)
+
+        # Try to salvage data from Groq's failed_generation (Python literals instead of JSON).
+        error_str = str(error)
+        _fg_match = re.search(
+            r"<function=ContextEnrichmentResult>\s*(.*?)\s*</function>",
+            error_str,
+            re.DOTALL,
+        )
+        if _fg_match:
+            try:
+                _raw_json = _fg_match.group(1)
+                # Replace Python literals with valid JSON equivalents.
+                _raw_json = re.sub(r':\s*None\b', ': null', _raw_json)
+                _raw_json = re.sub(r':\s*True\b', ': true', _raw_json)
+                _raw_json = re.sub(r':\s*False\b', ': false', _raw_json)
+                _parsed = json.loads(_raw_json)
+                _salvaged = ContextEnrichmentResult(**_parsed)
+                _salvaged = _sanitize_enrichment_result(_salvaged)
+                logger.info(
+                    "Context enrichment salvaged from failed_generation. confidence=%.2f",
+                    _salvaged.confidence,
+                )
+                return _salvaged
+            except Exception as _salvage_err:
+                logger.warning("Salvage attempt also failed: %s", _salvage_err)
 
         fallback_context = TripContext.model_validate({
             **current_context.model_dump(),

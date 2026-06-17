@@ -18,7 +18,15 @@ def get_model(temperature: float = 0, bind_tools: list = None):
 
     if provider == "groq":
         from langchain_groq import ChatGroq
-        model = ChatGroq(model=model_name, temperature=temperature)
+
+        class _GroqNoPT(ChatGroq):
+            """ChatGroq with parallel_tool_calls=False so LLaMA never emits
+            multiple tool calls in one response (Groq rejects them with 400)."""
+            def bind_tools(self, tools, **kwargs):
+                kwargs.setdefault("parallel_tool_calls", False)
+                return super().bind_tools(tools, **kwargs)
+
+        model = _GroqNoPT(model=model_name, temperature=temperature, max_retries=2)
     else:
         from langchain_google_genai import ChatGoogleGenerativeAI
         model = ChatGoogleGenerativeAI(model=model_name, temperature=temperature)
