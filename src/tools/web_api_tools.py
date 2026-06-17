@@ -316,7 +316,7 @@ async def _serper_search(query: str) -> str:
     callers are interchangeable.
     """
     api_key = settings.serper_api_key
-    if not api_key or api_key.startswith("your_"):
+    if not api_key or api_key.endswith("_here") or api_key.startswith("your_"):
         raise ValueError("SERPER_API_KEY not configured")
 
     try:
@@ -366,7 +366,7 @@ async def _tavily_search(query: str) -> str:
     Fallback search via Tavily.  Called when Serper is unavailable.
     """
     api_key = settings.tavily_api_key or os.getenv("TAVILY_API_KEY")
-    if not api_key or api_key.startswith("your_"):
+    if not api_key or api_key.endswith("_here") or api_key.startswith("your_"):
         raise ValueError("TAVILY_API_KEY not configured")
 
     try:

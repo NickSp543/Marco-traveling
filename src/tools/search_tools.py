@@ -39,13 +39,17 @@ def _web_search_sync(query: str) -> str:
     """Sync wrapper around the unified async _web_search()."""
     from src.tools.web_api_tools import _web_search
     try:
-        loop = asyncio.get_event_loop()
-        if loop.is_running():
+        try:
+            asyncio.get_running_loop()
+            # A loop is already running in this thread — spin up a worker thread
+            # with its own event loop to avoid "cannot run nested event loop" errors.
             import concurrent.futures
             with concurrent.futures.ThreadPoolExecutor() as pool:
                 future = pool.submit(asyncio.run, _web_search(query))
                 return future.result()
-        return loop.run_until_complete(_web_search(query))
+        except RuntimeError:
+            # No running loop — safe to call asyncio.run directly.
+            return asyncio.run(_web_search(query))
     except Exception as e:
         logger.warning("search_tools.web_search. status=error error=%s", e)
         return f"Web search error: {e}"
