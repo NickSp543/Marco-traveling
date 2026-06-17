@@ -2,6 +2,9 @@
 fastapi>=0.100.0
 uvicorn>=0.23.0
 
+# API rate limiting (Vector 4 — Denial of Wallet / bot abuse)
+slowapi>=0.1.9
+
 # Core CLI UI & Logging
 rich>=13.0.0
 

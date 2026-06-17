@@ -1,11 +1,17 @@
 import React, { useState, useEffect, useRef, useCallback, useReducer, useMemo } from 'react';
 import { GoogleOAuthProvider, GoogleLogin } from '@react-oauth/google';
+import { Turnstile } from '@marsidev/react-turnstile';
 import TravelMap from './TravelMap';
 import DayItinerary from './DayItinerary';
+import { sanitizeHtml } from './sanitize';
 
 const GOOGLE_CLIENT_ID = "388288217908-4vq5iopigfi4nd0h0lvu4o3c3ksstp6m.apps.googleusercontent.com";
 
 const BASE_URL = import.meta.env.VITE_API_URL || "http://127.0.0.1:8000";
+
+// Cloudflare Turnstile (Vector 4). When the site key is unset (local dev) the
+// widget is not rendered and the backend captcha check is skipped — non-breaking.
+const TURNSTILE_SITE_KEY = import.meta.env.VITE_TURNSTILE_SITE_KEY || "";
 
 // --- SVG Icons ---
 const Icons = {
@@ -130,8 +136,11 @@ const MemoizedMessage = React.memo(({ msg }) => {
   const isBigPlan = msg.role === 'assistant' &&
     (/^#\s*Section\s*1/m.test(msg.content) || msg.content.length > 700);
   const [expanded, setExpanded] = useState(false);
+  // Vector 1: AI/web content is sanitized with DOMPurify BEFORE it can reach the
+  // dangerouslySetInnerHTML sinks below — neutralizes injected <script>, <img
+  // onerror=…>, javascript: URIs, etc. carried in the streamed reply.
   const renderedContent = useMemo(
-    () => (isBigPlan && !expanded ? '' : renderMarkdown(msg.content)),
+    () => (isBigPlan && !expanded ? '' : sanitizeHtml(renderMarkdown(msg.content))),
     [msg.content, isBigPlan, expanded]
   );
 
@@ -575,7 +584,10 @@ export default function App() {
 
     const controller = new AbortController(); abortRef.current = controller;
     try {
-      const res = await fetch(`${BASE_URL}/chat/stream/${activeSession}?message=${encodeURIComponent(userContent)}`, { signal: controller.signal });
+      // Vector 4: attach the Turnstile token so the backend can verify it (no-op
+      // when TURNSTILE_SECRET/site key is unset). SSE uses a GET, so it rides as a query param.
+      const captchaParam = captchaToken ? `&captcha=${encodeURIComponent(captchaToken)}` : '';
+      const res = await fetch(`${BASE_URL}/chat/stream/${activeSession}?message=${encodeURIComponent(userContent)}${captchaParam}`, { signal: controller.signal });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const reader = res.body.getReader(); const decoder = new TextDecoder(); let buffer = '';
       while (true) {
@@ -610,6 +622,9 @@ export default function App() {
       dispatchNode({ type: 'DONE' });
     }
   }
+
+  // Vector 4: Cloudflare Turnstile token, set by the widget below; sent on the chat request.
+  const [captchaToken, setCaptchaToken] = useState(null);
 
   const handleSend = e => {
     if (e) e.preventDefault();
@@ -1410,6 +1425,18 @@ export default function App() {
                       {nodeState.isLoading ? <Spinner /> : <Icons.Send size={16} />}
                     </button>
                   </div>
+                  {/* Vector 4: Cloudflare Turnstile — rendered only when a site key is configured. */}
+                  {TURNSTILE_SITE_KEY && (
+                    <div style={{ marginTop: 10, display: 'flex', justifyContent: 'center' }}>
+                      <Turnstile
+                        siteKey={TURNSTILE_SITE_KEY}
+                        onSuccess={setCaptchaToken}
+                        onExpire={() => setCaptchaToken(null)}
+                        onError={() => setCaptchaToken(null)}
+                        options={{ theme: dark ? 'dark' : 'light', size: 'flexible' }}
+                      />
+                    </div>
+                  )}
                 </form>
               </div>
             </div>

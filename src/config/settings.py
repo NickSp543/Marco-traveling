@@ -106,6 +106,15 @@ class Settings(BaseSettings):
     # Skips slow live web agents; all results come from the local DB (instant).
     demo_mode: bool = False
 
+    # ── API security (Stage 1 hardening — Vector 4) ──────────────────────────
+    # Extra CORS origin for a deployed frontend (e.g. https://app.example.com).
+    # Dev origins (localhost:5173) are always allowed; this adds the prod origin.
+    frontend_origin: Optional[str] = None
+    # Cloudflare Turnstile secret. When unset, the backend captcha check is a
+    # no-op (local/dev) — set it (with VITE_TURNSTILE_SITE_KEY on the frontend)
+    # to enforce CAPTCHA on the chat routes.
+    turnstile_secret: Optional[str] = None
+
     # ── DB paths (resolved at import time) ───────────────────────────────────
     cache_dir: Path = Path.home() / ".cache" / "travel-agent"
 

@@ -5,15 +5,24 @@ import time
 from pathlib import Path
 from typing import Any, Optional
 
-from fastapi import FastAPI, HTTPException
+import httpx
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from fastapi.encoders import jsonable_encoder
-from pydantic import BaseModel
+
+from slowapi import Limiter, _rate_limit_exceeded_handler
+from slowapi.errors import RateLimitExceeded
+from slowapi.util import get_remote_address
 
 from langgraph.errors import GraphInterrupt
 from langgraph.types import Command
 
+from src.config.settings import settings
+from src.api.validation import (
+    ChatRequest, ResumeRequest, RenameRequest,
+    SessionIdPath, MessageQuery, CaptchaQuery,
+)
 from src.utils.timing import set_request, record
 import time as _time
 
@@ -25,6 +34,41 @@ except Exception as _graph_err:
     travel_graph = None
 
 app = FastAPI(title="Marco Travel Agent API")
+
+# ── Rate limiting (Vector 4 — Denial of Wallet / bot abuse) ──────────────────
+# IP-keyed in Stage 1 (no auth yet). Stage 2 will upgrade the key_func to the
+# authenticated user. No global default limit, so cheap polling endpoints
+# (/session/state, /logs/stream, /sessions) are unaffected — only the budget-
+# spending chat routes carry an explicit per-route limit (decorators below).
+limiter = Limiter(key_func=get_remote_address, default_limits=[])
+app.state.limiter = limiter
+app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
+
+
+def _verify_captcha(token: Optional[str], remote_ip: Optional[str]) -> None:
+    """Vector 4: verify a Cloudflare Turnstile token at connection establishment.
+
+    No-op when TURNSTILE_SECRET is unset (local/dev), so the existing flow is
+    unchanged until a secret is configured. Raises HTTP 429 on a missing/failed
+    token. Pure, fail-safe: a Turnstile outage degrades to a block, never a crash.
+    """
+    secret = settings.turnstile_secret
+    if not secret:
+        return
+    if not token:
+        raise HTTPException(status_code=429, detail="Captcha required")
+    try:
+        resp = httpx.post(
+            "https://challenges.cloudflare.com/turnstile/v0/siteverify",
+            data={"secret": secret, "response": token, "remoteip": remote_ip or ""},
+            timeout=5.0,
+        )
+        ok = bool(resp.json().get("success"))
+    except Exception:
+        ok = False
+    if not ok:
+        raise HTTPException(status_code=429, detail="Captcha verification failed")
+
 
 @app.on_event("startup")
 async def _init_db():
@@ -78,23 +122,25 @@ async def _warm_models():
 def health():
     return {"status": "ok", "service": "marco-travel-agent"}
 
-# ── CORS Middleware ───────────────────────────────────────────────────────────
+# ── CORS Middleware (Vector 4 — locked down; wildcard + credentials is invalid) ─
+# Pin to the known dev origins plus an optional prod origin from settings.
+# allow_credentials=True is set now so Stage 2 cookie auth works without a
+# second CORS change; it is harmless while no credentials are sent.
+_ALLOWED_ORIGINS = ["http://localhost:5173", "http://127.0.0.1:5173"]
+if settings.frontend_origin:
+    _ALLOWED_ORIGINS.append(settings.frontend_origin)
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=_ALLOWED_ORIGINS,
     allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST", "DELETE", "PATCH", "OPTIONS"],
+    allow_headers=["Content-Type", "Authorization"],
 )
 
 # ── Request Models ────────────────────────────────────────────────────────────
-class ChatRequest(BaseModel):
-    session_id: str
-    message: str
-
-class ResumeRequest(BaseModel):
-    action: str       
-    feedback: str = ""
+# ChatRequest / ResumeRequest / RenameRequest are imported from src.api.validation
+# (Vector 2 — strict length/type/enum constraints enforced before the graph runs).
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
 def _get_db_connection():
@@ -139,15 +185,16 @@ def _get_cache_matched_query(state) -> str:
 
 # ── POST /chat ────────────────────────────────────────────────────────────────
 @app.post("/chat")
-def chat(request: ChatRequest):
+@limiter.limit("10/minute")
+def chat(request: Request, body: ChatRequest):
     import logging
     logger = logging.getLogger(__name__)
     if travel_graph is None:
         raise HTTPException(status_code=503, detail="Graph not loaded — check server logs for startup errors.")
 
-    config = {"configurable": {"thread_id": request.session_id}}
+    config = {"configurable": {"thread_id": body.session_id}}
     input_state = {
-        "messages": [("user", request.message)],
+        "messages": [("user", body.message)],
         "total_budget": None,
         "critic_attempts": 0,
         "force_replan": False,
@@ -157,7 +204,7 @@ def chat(request: ChatRequest):
         "over_budget": False,
     }
 
-    logger.info(f"CHAT_REQUEST: session={request.session_id} msg={request.message[:50]}")
+    logger.info(f"CHAT_REQUEST: session={body.session_id} msg={body.message[:50]}")
 
     try:
         travel_graph.invoke(input_state, config=config)
@@ -191,7 +238,12 @@ def chat(request: ChatRequest):
 
 # ── GET /chat/stream/{session_id} ─────────────────────────────────────────────
 @app.get("/chat/stream/{session_id}")
-def chat_stream(session_id: str, message: str):
+@limiter.limit("10/minute")
+def chat_stream(request: Request, session_id: SessionIdPath, message: MessageQuery,
+                captcha: CaptchaQuery = None):
+    # Vector 4: verify the captcha + apply the rate limit at connection
+    # establishment, BEFORE any graph/LLM/Serper work begins.
+    _verify_captcha(captcha, request.client.host if request.client else None)
     config = {"configurable": {"thread_id": session_id}}
     input_state = {
         "messages": [("user", message)],
@@ -241,7 +293,7 @@ def chat_stream(session_id: str, message: str):
 
 # ── POST /session/{session_id}/resume ─────────────────────────────────────────
 @app.post("/session/{session_id}/resume")
-def resume_session(session_id: str, request: ResumeRequest):
+def resume_session(session_id: SessionIdPath, request: ResumeRequest):
     import logging
     logger = logging.getLogger(__name__)
     
@@ -272,7 +324,7 @@ def resume_session(session_id: str, request: ResumeRequest):
 
 # ── GET /session/{session_id}/state ──────────────────────────────────────────
 @app.get("/session/{session_id}/state")
-def get_state(session_id: str):
+def get_state(session_id: SessionIdPath):
     config = {"configurable": {"thread_id": session_id}}
     state = travel_graph.get_state(config)
 
@@ -350,16 +402,17 @@ def get_state(session_id: str):
 
 # ── DEBUG: POST /session/{session_id}/debug-chat ────────────────────────────
 @app.post("/session/{session_id}/debug-chat")
-def debug_chat(session_id: str, request: ChatRequest):
+@limiter.limit("10/minute")
+def debug_chat(request: Request, session_id: SessionIdPath, body: ChatRequest):
     """Debug endpoint: send message, get detailed state info about cache/hitl flow"""
     config = {"configurable": {"thread_id": session_id}}
-    input_state = {"messages": [("user", request.message)]}
-    
+    input_state = {"messages": [("user", body.message)]}
+
     import logging
     logger = logging.getLogger(__name__)
-    
+
     try:
-        logger.info(f"DEBUG_CHAT: Starting with message: {request.message[:100]}")
+        logger.info(f"DEBUG_CHAT: Starting with message: {body.message[:100]}")
         
         # Invoke graph
         state = travel_graph.invoke(input_state, config=config)
@@ -403,7 +456,7 @@ def get_sessions():
 
 # ── DELETE /session/{session_id} ──────────────────────────────────────────────
 @app.delete("/session/{session_id}")
-def delete_session(session_id: str):
+def delete_session(session_id: SessionIdPath):
     try:
         conn = _get_db_connection()
         cursor = conn.cursor()
@@ -479,9 +532,9 @@ def _parse_log_line(line: str) -> Optional[dict]:
 
 # ── PATCH /session/{session_id} ──────────────────────────────────────────────
 @app.patch("/session/{session_id}")
-async def update_session_name(session_id: str, data: dict):
+async def update_session_name(session_id: SessionIdPath, data: RenameRequest):
     try:
-        new_name = data.get("name")
+        new_name = data.name
         # כאן אתה צריך להוסיף לוגיקה ששומרת את השם החדש ב-DB אם אתה רוצה שהוא יישמר לצמיתות.
         # אם אין לך טבלה לשמות, אפשר פשוט להחזיר הצלחה:
         return {"status": "success", "message": f"Session {session_id} renamed to {new_name}"}

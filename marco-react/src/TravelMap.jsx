@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, useCallback } from 'react';
 import 'leaflet/dist/leaflet.css';
 import 'leaflet.markercluster/dist/MarkerCluster.css';
 import 'leaflet.markercluster/dist/MarkerCluster.Default.css';
+import { sanitizeText } from './sanitize';
 
 const NOMINATIM = 'https://nominatim.openstreetmap.org/search';
 
@@ -182,8 +183,8 @@ export default function TravelMap({
           permanent: false, direction: 'top', offset: [0, -20], className: 'travel-tooltip',
         }).setContent(`
           <div class="tt-inner">
-            <div class="tt-head"><span class="tt-emoji">${PIN[pin.type].emoji}</span><span class="tt-name">${pin.name}</span></div>
-            ${pin.sub ? `<div class="tt-sub">${pin.sub}</div>` : ''}
+            <div class="tt-head"><span class="tt-emoji">${PIN[pin.type].emoji}</span><span class="tt-name">${sanitizeText(pin.name)}</span></div>
+            ${pin.sub ? `<div class="tt-sub">${sanitizeText(pin.sub)}</div>` : ''}
             <div class="tt-type" style="color:${color}">${label.toUpperCase()}</div>
           </div>
         `));
