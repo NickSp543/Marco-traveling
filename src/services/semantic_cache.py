@@ -176,7 +176,7 @@ def _get_embedding_model() -> SentenceTransformer:
     if _embedding_model is None:
         with _embedding_model_lock:
             if _embedding_model is None:
-                model = SentenceTransformer(_EMBEDDING_MODEL_NAME)
+                model = SentenceTransformer(_EMBEDDING_MODEL_NAME, local_files_only=True)
                 try:
                     import torch
                     _device = str(next(model[0].auto_model.parameters()).device)

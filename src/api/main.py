@@ -29,8 +29,8 @@ app = FastAPI(title="Marco Travel Agent API")
 @app.on_event("startup")
 async def _warm_models():
     import asyncio
-    import logging as _log
-    _startup_log = _log.getLogger("startup")
+    from src.utils.logger import get_logger as _get_logger
+    _startup_log = _get_logger("startup")
 
     def _load():
         t0 = time.perf_counter()
@@ -54,8 +54,7 @@ async def _warm_models():
         except Exception as exc:
             _startup_log.error("Embedding warm-up failed: %s", exc)
 
-    # Await the thread so FastAPI won't serve /chat until the model is loaded.
-    # Startup adds ~10 s once; every subsequent cache_check costs <1 ms.
+    # Block startup until model is warm — /chat won't be served until ready.
     await asyncio.to_thread(_load)
 
 # ── Health check (required by Railway) ───────────────────────────────────────
