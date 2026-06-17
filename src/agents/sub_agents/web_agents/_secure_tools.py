@@ -57,6 +57,7 @@ _ARG_POLICY: Dict[str, Dict[str, int]] = {
     "tavily_general_research": {"query": 300},
     "web_research_tavily":     {"query": 300},
     "geocode_location":        {"city": 40},
+    "geocode_place":           {"name": 80, "city": 40},
     "fetch_live_events":       {"city": 40},
     "fetch_local_breweries":   {"city": 40},
 }
@@ -113,6 +114,7 @@ _TOOL_NETWORK_POLICY: Dict[str, Tuple[str, ...]] = {
     "web_research_tavily":     _APPROVED_DOMAINS,
     # Single-purpose API tools → pinned to their own provider host(s) only.
     "geocode_location":        ("opencagedata.com", "openstreetmap.org"),
+    "geocode_place":           ("google.serper.dev", "opencagedata.com", "openstreetmap.org"),
     "live_currency_conversion": ("exchangerate-api.com", "open.er-api.com"),
     "fetch_country_metadata":  ("restcountries.com",),
     "fetch_live_events":       ("ticketmaster.com",),

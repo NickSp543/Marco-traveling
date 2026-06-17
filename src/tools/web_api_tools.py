@@ -69,6 +69,142 @@ def _sanitize(text: str, field_name: str) -> str:
     return cleaned
 
 
+# ── build_map_url ─────────────────────────────────────────────────────────────
+
+_MAPBOX_STATIC = "https://api.mapbox.com/styles/v1/mapbox/streets-v11/static"
+
+
+def build_map_url(lat: float, lng: float, label: str = "") -> dict:
+    """
+    Build map URLs from coordinates.
+
+    Always returns a Google Maps link (no key needed).
+    Also returns a Mapbox static image URL when MAPBOX_ACCESS_TOKEN is set.
+
+    Returns:
+        dict with keys: "google_maps" (clickable link), "static_image" (embeddable or None)
+    """
+    google_url = f"https://www.google.com/maps?q={lat},{lng}"
+    if label:
+        encoded = label.replace(" ", "+")
+        google_url = f"https://www.google.com/maps/search/{encoded}/@{lat},{lng},15z"
+
+    mapbox_token = os.getenv("MAPBOX_ACCESS_TOKEN", "")
+    static_image = None
+    if mapbox_token and not mapbox_token.startswith("your_") and not mapbox_token.endswith("_here"):
+        pin = f"pin-s+e74c3c({lng},{lat})"
+        static_image = (
+            f"{_MAPBOX_STATIC}/{pin}/{lng},{lat},14,0/600x300"
+            f"?access_token={mapbox_token}"
+        )
+
+    return {"google_maps": google_url, "static_image": static_image}
+
+
+# ── geocode_place ─────────────────────────────────────────────────────────────
+
+_SERPER_PLACES_ENDPOINT = "https://google.serper.dev/places"
+
+
+@tool
+async def geocode_place(name: str, city: str) -> str:
+    """
+    Get precise GPS coordinates for a specific hotel or attraction.
+
+    Uses Serper.dev Places API (primary) for place-level accuracy,
+    falls back to OpenCage city-level geocoding when Serper is unavailable.
+
+    Args:
+        name: Place name (e.g. "Hotel Le Marais", "Eiffel Tower")
+        city: City the place is in (e.g. "Paris")
+    """
+    try:
+        name_clean = _sanitize(name, "name")
+        city_clean = _sanitize(city, "city")
+    except ValueError as err:
+        return json.dumps({"status": "rejected", "reason": str(err)})
+
+    query = f"{name_clean} {city_clean}"
+
+    # ── Primary: Serper.dev Places ────────────────────────────────────────────
+    serper_key = settings.serper_api_key
+    if serper_key and not serper_key.endswith("_here") and not serper_key.startswith("your_"):
+        try:
+            async with httpx.AsyncClient() as client:
+                response = await client.post(
+                    _SERPER_PLACES_ENDPOINT,
+                    headers={"X-API-KEY": serper_key, "Content-Type": "application/json"},
+                    json={"q": query, "num": 1},
+                    timeout=5.0,
+                )
+            if response.status_code == 200:
+                places = response.json().get("places", [])
+                if places:
+                    place = places[0]
+                    lat = place.get("latitude")
+                    lng = place.get("longitude")
+                    if lat is not None and lng is not None:
+                        map_urls = build_map_url(lat, lng, label=name_clean)
+                        logger.info("geocode_place. source=serper name=%s lat=%s lng=%s", name_clean, lat, lng)
+                        return json.dumps({
+                            "status": "verified_live",
+                            "source": "serper_places",
+                            "name": name_clean,
+                            "city": city_clean,
+                            "lat": lat,
+                            "lng": lng,
+                            **map_urls,
+                        })
+        except Exception as exc:
+            logger.warning("geocode_place. serper=failed error=%s falling_back=opencage", exc)
+
+    # ── Fallback: OpenCage with place name ────────────────────────────────────
+    opencage_key = settings.opencage_api_key or os.getenv("OPENCAGE_API_KEY", "")
+    city_lower = city_clean.lower()
+    city_coords = _MOCK_COORDINATES.get(city_lower, {"lat": 0.0, "lng": 0.0})
+
+    if opencage_key and not opencage_key.endswith("_here") and not opencage_key.startswith("your_"):
+        try:
+            async with httpx.AsyncClient() as client:
+                response = await client.get(
+                    "https://api.opencagedata.com/geocode/v1/json",
+                    params={"q": query, "key": opencage_key, "limit": 1},
+                    timeout=4.0,
+                )
+            if response.status_code == 200:
+                results = response.json().get("results", [])
+                if results:
+                    geo = results[0].get("geometry", {})
+                    lat, lng = geo.get("lat", city_coords["lat"]), geo.get("lng", city_coords["lng"])
+                    map_urls = build_map_url(lat, lng, label=name_clean)
+                    logger.info("geocode_place. source=opencage name=%s lat=%s lng=%s", name_clean, lat, lng)
+                    return json.dumps({
+                        "status": "verified_live",
+                        "source": "opencage",
+                        "name": name_clean,
+                        "city": city_clean,
+                        "lat": lat,
+                        "lng": lng,
+                        **map_urls,
+                    })
+        except Exception as exc:
+            logger.warning("geocode_place. opencage=failed error=%s using=city_fallback", exc)
+
+    # ── Last resort: city-level coordinates ───────────────────────────────────
+    lat, lng = city_coords["lat"], city_coords["lng"]
+    map_urls = build_map_url(lat, lng, label=city_clean)
+    logger.info("geocode_place. source=city_fallback name=%s city=%s", name_clean, city_clean)
+    return json.dumps({
+        "status": "city_fallback",
+        "source": "static",
+        "name": name_clean,
+        "city": city_clean,
+        "lat": lat,
+        "lng": lng,
+        **map_urls,
+    })
+
+
 # ── geocode_location ──────────────────────────────────────────────────────────
 
 @tool
