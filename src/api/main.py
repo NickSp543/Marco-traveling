@@ -27,6 +27,21 @@ except Exception as _graph_err:
 app = FastAPI(title="Marco Travel Agent API")
 
 @app.on_event("startup")
+async def _init_db():
+    """Auto-initialize the travel database if it doesn't exist yet."""
+    from src.utils.logger import get_logger as _get_logger
+    _log = _get_logger("startup")
+    db_path = Path(__file__).parent.parent.parent / "data" / "travel_agency.db"
+    if not db_path.exists() or db_path.stat().st_size < 1000:
+        _log.info("Database missing or empty — running db_init...")
+        try:
+            from src.utils import db_init  # noqa: F401 — side-effects initialize DB
+            _log.info("Database initialized at %s", db_path)
+        except Exception as _e:
+            _log.error("db_init failed: %s", _e)
+
+
+@app.on_event("startup")
 async def _warm_models():
     import asyncio
     from src.utils.logger import get_logger as _get_logger
