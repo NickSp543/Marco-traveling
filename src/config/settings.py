@@ -48,6 +48,7 @@ class Settings(BaseSettings):
     ticketmaster_api_key: Optional[str] = None
     exchangerate_api_key: Optional[str] = None
     tavily_api_key: Optional[str] = None
+    serper_api_key: Optional[str] = None
 
     lakera_api_key: Optional[str] = None
     google_safe_browsing_key: Optional[str] = None

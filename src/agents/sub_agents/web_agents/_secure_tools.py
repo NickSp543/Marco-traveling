@@ -83,6 +83,8 @@ _APPROVED_DOMAINS = (
     # Reference / authoritative
     "wikipedia.org", "wikivoyage.org", "timeanddate.com", "xe.com",
     "numbeo.com", "openstreetmap.org",
+    # Search engine APIs (Serper.dev)
+    "google.serper.dev", "serper.dev",
 )
 
 # Whole-TLD allow-list: official government, educational and inter-governmental
@@ -104,7 +106,7 @@ _APPROVED_TLD_SUFFIXES = (".gov", ".gov.uk", ".edu", ".int", ".go.jp", ".gob.es"
 # suffixes (.gov/.edu/...) for visa pages; the pinned single-purpose buckets do
 # NOT — least privilege means a geocoder cannot reach a .gov host either.
 _TOOL_NETWORK_POLICY: Dict[str, Tuple[str, ...]] = {
-    # Free-text research tools → full approved travel/reference allow-list.
+    # Free-text research tools (Serper primary / Tavily fallback) → full allow-list.
     "tavily_transport_search": _APPROVED_DOMAINS,
     "tavily_reviews_search":   _APPROVED_DOMAINS,
     "tavily_general_research": _APPROVED_DOMAINS,

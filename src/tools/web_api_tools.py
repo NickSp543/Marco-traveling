@@ -20,6 +20,7 @@ from langchain_community.tools.tavily_search import TavilySearchResults
 from langchain_core.tools import tool
 
 from src.config.city_registry import CURRENCY_BY_COUNTRY as _CURRENCY_BY_COUNTRY
+from src.config.settings import settings
 from src.utils.logger import get_logger
 
 logger = get_logger("web_api_tools")
@@ -293,38 +294,126 @@ async def fetch_country_metadata(country_name: str) -> str:
         })
 
 
-# ── Tavily search — shared logic + four domain-specific @tool wrappers ────────
+# ── Search engines — Serper.dev (primary) + Tavily (fallback) ────────────────
+#
+# Serper.dev returns Structured JSON optimised for LLM consumption (faster,
+# richer snippets, knowledge-graph summaries).  Tavily is the fallback when
+# the SERPER_API_KEY is absent or the request fails.
+#
+# Decision: use both keys when present → try Serper first; on any error fall
+# through to Tavily; surface a clear no-key message only when NEITHER key is
+# configured.  This lets the team compare quality/speed in logs and promotes
+# Serper to primary without breaking existing deployments.
 
-_TAVILY_QUERY_MAX = 200
+_SEARCH_QUERY_MAX = 200
+_SERPER_ENDPOINT = "https://google.serper.dev/search"
+
+
+async def _serper_search(query: str) -> str:
+    """
+    Primary search via Serper.dev Google Search API.
+    Returns a formatted result string identical in shape to _tavily_search so
+    callers are interchangeable.
+    """
+    api_key = settings.serper_api_key
+    if not api_key or api_key.startswith("your_"):
+        raise ValueError("SERPER_API_KEY not configured")
+
+    try:
+        async with httpx.AsyncClient() as client:
+            response = await client.post(
+                _SERPER_ENDPOINT,
+                headers={"X-API-KEY": api_key, "Content-Type": "application/json"},
+                json={"q": query, "num": 3},
+                timeout=6.0,
+            )
+        if response.status_code != 200:
+            raise RuntimeError(f"Serper HTTP {response.status_code}")
+
+        data = response.json()
+        parts: list[str] = []
+
+        # Knowledge-graph answer (highest signal, LLM-friendly)
+        kg = data.get("knowledgeGraph", {})
+        if kg.get("description"):
+            parts.append(f"Summary: {kg['description']}")
+
+        # Answer box (featured snippet)
+        ab = data.get("answerBox", {})
+        if ab.get("answer") or ab.get("snippet"):
+            answer_text = ab.get("answer") or ab.get("snippet", "")
+            parts.append(f"Answer: {answer_text}")
+
+        # Organic results
+        for r in data.get("organic", [])[:3]:
+            url = r.get("link", "N/A")
+            snippet = r.get("snippet", "")
+            parts.append(f"Source: {url}\nContent: {snippet}")
+
+        if not parts:
+            return "Search Engine (Serper): query returned no results."
+
+        logger.info("_serper_search. status=ok query_len=%d results=%d", len(query), len(parts))
+        return "\n\n".join(parts)
+
+    except Exception as exc:
+        logger.warning("_serper_search. status=error error=%s", exc)
+        raise
 
 
 async def _tavily_search(query: str) -> str:
     """
-    Core Tavily search logic shared by all four Tavily-based tools.
-    Returns a formatted multi-result string or a safe fallback message.
+    Fallback search via Tavily.  Called when Serper is unavailable.
     """
-    api_key = os.getenv("TAVILY_API_KEY")
+    api_key = settings.tavily_api_key or os.getenv("TAVILY_API_KEY")
     if not api_key or api_key.startswith("your_"):
-        return "Search Engine: live search unavailable — TAVILY_API_KEY not configured."
+        raise ValueError("TAVILY_API_KEY not configured")
 
     try:
         search = TavilySearchResults(max_results=2, tavily_api_key=api_key)
-        # search.invoke() is synchronous — offload to thread pool.
         results = await asyncio.to_thread(search.invoke, query)
         if not results:
-            return "Search Engine: query returned no results."
+            return "Search Engine (Tavily): query returned no results."
         return "\n\n".join(
             f"Source: {r.get('url')}\nContent: {r.get('content')}" for r in results
         )
     except Exception as exc:
         logger.error("_tavily_search. status=exception error=%s", exc)
-        return "Search Engine: request failed, falling back to offline data."
+        raise
+
+
+async def _web_search(query: str) -> str:
+    """
+    Unified search entry-point: Serper.dev first, Tavily fallback.
+    Surfaces a single clear error only when both engines are unavailable.
+    """
+    # Try Serper (primary)
+    try:
+        return await _serper_search(query)
+    except ValueError:
+        # Key not configured — skip silently, try Tavily
+        pass
+    except Exception:
+        logger.info("_web_search. serper=failed falling_back=tavily")
+
+    # Try Tavily (fallback)
+    try:
+        return await _tavily_search(query)
+    except ValueError:
+        pass
+    except Exception:
+        logger.error("_web_search. tavily=failed no_fallback_available")
+
+    return (
+        "Search Engine: live search unavailable — "
+        "configure SERPER_API_KEY (primary) or TAVILY_API_KEY (fallback) in .env."
+    )
 
 
 @tool
 async def web_research_tavily(query: str) -> str:
-    """Execute a live Tavily web search and return ranked results."""
-    return await _tavily_search(query[:_TAVILY_QUERY_MAX])
+    """Execute a live web search (Serper.dev primary, Tavily fallback) and return ranked results."""
+    return await _web_search(query[:_SEARCH_QUERY_MAX])
 
 
 @tool
@@ -338,8 +427,8 @@ async def tavily_transport_search(query: str) -> str:
     Args:
         query: Destination or trip description to research.
     """
-    focused = f"travel transport flights visa {query}"[:_TAVILY_QUERY_MAX]
-    return await _tavily_search(focused)
+    focused = f"travel transport flights visa {query}"[:_SEARCH_QUERY_MAX]
+    return await _web_search(focused)
 
 
 @tool
@@ -353,8 +442,8 @@ async def tavily_reviews_search(query: str) -> str:
     Args:
         query: Destination or hotel name to research.
     """
-    focused = f"hotel reviews accommodation pricing {query}"[:_TAVILY_QUERY_MAX]
-    return await _tavily_search(focused)
+    focused = f"hotel reviews accommodation pricing {query}"[:_SEARCH_QUERY_MAX]
+    return await _web_search(focused)
 
 
 @tool
@@ -366,7 +455,7 @@ async def tavily_general_research(query: str) -> str:
     Args:
         query: Any free-text travel research question.
     """
-    return await _tavily_search(query[:_TAVILY_QUERY_MAX])
+    return await _web_search(query[:_SEARCH_QUERY_MAX])
 
 
 # ── fetch_live_flights (Amadeus API) ─────────────────────────────────────────
