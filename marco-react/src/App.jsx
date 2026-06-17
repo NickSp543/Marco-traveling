@@ -95,6 +95,37 @@ function getBudgetBreakdown(finalPlan = {}, tripContext = {}) {
   };
 }
 
+function firstPresent(...values) {
+  return values.find(value => value != null && String(value).trim()) || '';
+}
+
+function getFlightRoute(trip = {}, finalPlan = {}, tripContext = {}) {
+  const summary = finalPlan.trip_summary || {};
+  const origin = firstPresent(
+    trip.departure_airport,
+    trip.origin_airport,
+    trip.origin,
+    trip.from,
+    tripContext.origin_airport,
+    summary.origin_airport,
+    summary.origin,
+  );
+  const destination = firstPresent(
+    trip.destination_airport,
+    trip.arrival_airport,
+    trip.destination,
+    trip.to,
+    tripContext.destination_city,
+    summary.destination_city,
+    summary.destination,
+  );
+
+  return {
+    origin: origin || 'Origin',
+    destination: destination || 'Destination',
+  };
+}
+
 const MemoizedMessage = React.memo(({ msg }) => {
   const isBigPlan = msg.role === 'assistant' &&
     (/^#\s*Section\s*1/m.test(msg.content) || msg.content.length > 700);
@@ -1121,6 +1152,7 @@ export default function App() {
                 {/* Inline plan cards — flights + itinerary */}
                 {(hasStartedChat || messages.length > 0) && agentState.final_plan && !nodeState.isLoading && (() => {
                   const budget = getBudgetBreakdown(agentState.final_plan, agentState.trip_context);
+                  const backendOverBudget = Boolean(agentState?.over_budget);
                   const trips = budget.trips;
                   const itinerary = agentState.final_plan.itinerary || [];
                   const hotels = budget.hotels;
@@ -1145,16 +1177,20 @@ export default function App() {
                             <span style={{ marginLeft: 'auto', fontSize: 11, color: t.muted, fontWeight: 500 }}>tap for details →</span>
                           </div>
                           <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                            {trips.map((trip, i) => (
-                              <div key={i} style={{ display: 'flex', alignItems: 'center', gap: 12, padding: '10px 14px', background: dark ? 'rgba(255,255,255,0.03)' : 'rgba(0,0,0,0.02)', borderRadius: 10, border: `1px solid ${t.border}` }}>
-                                <span style={{ fontSize: 18 }}>✈️</span>
-                                <div style={{ flex: 1 }}>
-                                  <div style={{ fontSize: 14, fontWeight: 600, color: t.text }}>{trip.departure_airport || trip.from || '?'} → {trip.destination_airport || trip.to || '?'}</div>
-                                  <div style={{ fontSize: 12, color: t.muted, marginTop: 2 }}>{[trip.airline, trip.date].filter(Boolean).join(' · ')}</div>
+                            {trips.map((trip, i) => {
+                              const route = getFlightRoute(trip, agentState.final_plan, agentState.trip_context);
+                              const details = [trip.airline, trip.flight_number, trip.date, trip.duration].filter(Boolean).join(' · ');
+                              return (
+                                <div key={i} style={{ display: 'flex', alignItems: 'center', gap: 12, padding: '10px 14px', background: dark ? 'rgba(255,255,255,0.03)' : 'rgba(0,0,0,0.02)', borderRadius: 10, border: `1px solid ${t.border}` }}>
+                                  <span style={{ fontSize: 18 }}>✈️</span>
+                                  <div style={{ flex: 1 }}>
+                                    <div style={{ fontSize: 14, fontWeight: 600, color: t.text }}>{route.origin} → {route.destination}</div>
+                                    <div style={{ fontSize: 12, color: t.muted, marginTop: 2 }}>{details || 'Flight option'}</div>
+                                  </div>
+                                  {trip.price != null && <span style={{ fontSize: 14, fontWeight: 700, color: t.green }}>${typeof trip.price === 'number' ? trip.price.toLocaleString() : trip.price}</span>}
                                 </div>
-                                {trip.price != null && <span style={{ fontSize: 14, fontWeight: 700, color: t.green }}>${typeof trip.price === 'number' ? trip.price.toLocaleString() : trip.price}</span>}
-                              </div>
-                            ))}
+                              );
+                            })}
                           </div>
                         </div>
                       )}
@@ -1168,13 +1204,13 @@ export default function App() {
                           { label: 'Activities', cost: actCost, color: '#10b981', emoji: '🎯' },
                         ].filter(s => s.cost > 0);
                         return (
-                          <div className="glass fade-up" style={{ padding: '18px 22px', border: `1px solid ${budget.overBudget ? t.red : t.border}` }}>
+                          <div className="glass fade-up" style={{ padding: '18px 22px', border: `1px solid ${backendOverBudget ? t.red : t.border}` }}>
                             <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 14 }}>
                               <span style={{ fontSize: 16 }}>💰</span>
                               <span style={{ fontWeight: 700, fontSize: 14, color: t.text }}>Budget Breakdown</span>
-                              <span style={{ marginLeft: 'auto', fontWeight: 800, fontSize: 15, color: budget.overBudget ? t.red : t.accent }}>${total.toLocaleString()}</span>
+                              <span style={{ marginLeft: 'auto', fontWeight: 800, fontSize: 15, color: backendOverBudget ? t.red : t.accent }}>${total.toLocaleString()}</span>
                             </div>
-                            {budget.overBudget && (
+                            {backendOverBudget && (
                               <div style={{ marginBottom: 12, padding: '9px 12px', borderRadius: 10, background: dark ? 'rgba(248,113,113,0.12)' : 'rgba(185,28,28,0.08)', color: t.red, border: `1px solid ${dark ? 'rgba(248,113,113,0.25)' : 'rgba(185,28,28,0.18)'}`, fontSize: 12.5, fontWeight: 700 }}>
                                 Over budget by ${budget.overage.toLocaleString()} · budget ${budget.budget.toLocaleString()}
                               </div>
@@ -1291,7 +1327,7 @@ export default function App() {
                     )}
                     {!showUpdateInput ? (
                       <div style={{ display: 'flex', gap: 10 }}>
-                        {!(agentState?.over_budget || getBudgetBreakdown(agentState.final_plan, agentState.trip_context).overBudget) && (
+                        {!agentState?.over_budget && (
                           <button className="btn btn-green" onClick={() => handleHitl('approve')} style={{ flex: 1, padding: '11px' }} disabled={nodeState.isLoading}>✅ Approve</button>
                         )}
                         <button className="btn btn-amber" onClick={() => setShowUpdateInput(true)} style={{ flex: 1, padding: '11px' }} disabled={nodeState.isLoading}>✏️ Update</button>
