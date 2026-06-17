@@ -258,6 +258,7 @@ def critic_node(state: AgentState) -> dict:
             "issues": result.issues,
             "suggestions": result.suggestions,
             "completeness": result.completeness,
+            "time_conflicts": result.time_conflicts,
             "budget": {
                 "budget": result.budget.budget,
                 "flight_cost": result.budget.flight_cost,

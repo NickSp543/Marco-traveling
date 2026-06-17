@@ -28,6 +28,7 @@ class FlightOption:
     airline: str = ""
     flight_number: str = ""
     price: Optional[float] = None
+    booking_url: Optional[str] = None   # Task 2.6 — bookable deep-link
 
 
 @dataclass
@@ -35,6 +36,7 @@ class HotelOption:
     name: str = ""
     price_per_night: Optional[float] = None
     stars: Optional[int] = None
+    booking_url: Optional[str] = None   # Task 2.6 — bookable deep-link
 
 
 @dataclass
@@ -42,6 +44,7 @@ class ActivityItem:
     name: str = ""
     category: str = ""
     price: Optional[float] = None
+    booking_url: Optional[str] = None   # Task 2.6 — bookable deep-link
 
 
 @dataclass
@@ -61,6 +64,7 @@ class WebEnrichment:
     currency_rate: Optional[str] = None
     live_events: List[str] = field(default_factory=list)
     web_highlights: List[str] = field(default_factory=list)
+    point_to_point: List[dict] = field(default_factory=list)  # Task 2.5 — transit connections
 
 
 @dataclass

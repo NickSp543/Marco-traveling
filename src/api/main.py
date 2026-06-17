@@ -337,9 +337,10 @@ def get_state(session_id: str):
     critique = safe_values.get("critique_result", {})
     if critique and isinstance(critique, dict):
         safe_values["critic_results"] = {
-            "score":       critique.get("score"),
-            "issues":      critique.get("issues", []),
-            "suggestions": critique.get("suggestions", []),
+            "score":          critique.get("score"),
+            "issues":         critique.get("issues", []),
+            "suggestions":    critique.get("suggestions", []),
+            "time_conflicts": critique.get("time_conflicts", []),  # Task 2.4
         }
 
     safe_values.setdefault("cache_status", "Cache Miss")

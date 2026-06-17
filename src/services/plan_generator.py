@@ -9,6 +9,7 @@ Returns both a markdown string (for the terminal UI) and a FinalPlan object
 (for programmatic consumers such as the FastAPI layer).
 """
 
+import asyncio
 import json
 from typing import Dict, List, Optional, Tuple
 
@@ -125,19 +126,39 @@ async def generate_final_plan(
         has_live_flights=bool(web_results.get("fetch_live_flights")),
     )
     section2 = build_web_section(web_results)
-    section3 = await generate_notes_section(
-        context=context,
-        dependency_result=dependency_result,
-        db_results=db_results,
-        web_results=web_results,
-        planning_mode=planning_mode,
-        hitl_feedback=hitl_feedback,
-        critic_issues=critic_issues or [],
-        critic_suggestions=critic_suggestions or [],
+
+    # Point-to-point transit connections (Task 2.5) — geocode-backed estimates +
+    # Google Maps directions deep links. Run concurrently with the Notes LLM call
+    # so its geocoding adds no extra wall-clock to the request.
+    from src.services.routing import build_connections, render_connections_md
+    hotel_name, attraction_names = _select_hotel_and_attractions(db_results)
+
+    section3, connections = await asyncio.gather(
+        generate_notes_section(
+            context=context,
+            dependency_result=dependency_result,
+            db_results=db_results,
+            web_results=web_results,
+            planning_mode=planning_mode,
+            hitl_feedback=hitl_feedback,
+            critic_issues=critic_issues or [],
+            critic_suggestions=critic_suggestions or [],
+        ),
+        build_connections(
+            city=context.destination_city,
+            hotel_name=hotel_name,
+            attraction_names=attraction_names,
+        ),
     )
 
+    routing_md = render_connections_md(connections, hotel_name)
+
     sep = "\n\n---\n\n"
-    markdown = f"{section1}{sep}{section2}{sep}{section3}"
+    parts = [section1, section2]
+    if routing_md:
+        parts.append(routing_md)
+    parts.append(section3)
+    markdown = sep.join(parts)
 
     structured = _build_final_plan(
         context=context,
@@ -147,9 +168,33 @@ async def generate_final_plan(
         planning_mode=planning_mode,
         markdown=markdown,
         used_web=bool(web_results),
+        connections=connections,
     )
 
     return markdown, structured
+
+
+def _select_hotel_and_attractions(db_results: Dict[str, str]) -> Tuple[str, List[str]]:
+    """Pick the cheapest hotel name + top activity names for routing (Task 2.5)."""
+    hotel_name = ""
+    try:
+        hotels = json.loads(db_results.get(PlannerTaskType.FETCH_HOTELS.value, "") or "[]")
+        if isinstance(hotels, list) and hotels:
+            priced = [h for h in hotels if isinstance(h.get("price_per_night"), (int, float))]
+            chosen = min(priced, key=lambda h: h["price_per_night"]) if priced else hotels[0]
+            hotel_name = (chosen.get("name") or "").strip()
+    except (json.JSONDecodeError, TypeError):
+        pass
+
+    attractions: List[str] = []
+    try:
+        acts = json.loads(db_results.get(PlannerTaskType.FETCH_ACTIVITIES.value, "") or "[]")
+        if isinstance(acts, list):
+            attractions = [a.get("name", "").strip() for a in acts if a.get("name")]
+    except (json.JSONDecodeError, TypeError):
+        pass
+
+    return hotel_name, attractions
 
 
 async def generate_notes_section(
@@ -262,6 +307,7 @@ def _build_final_plan(
     planning_mode: str,
     markdown: str,
     used_web: bool,
+    connections: Optional[List[dict]] = None,
 ) -> FinalPlan:
     """Assembles a FinalPlan from parsed tool results. Never raises."""
     try:
@@ -278,6 +324,18 @@ def _build_final_plan(
             travel_style=context.travel_style,
         )
 
+        # Booking deep-links (Task 2.6) — structured URL fields for API consumers.
+        from src.services.booking_links import (
+            attraction_booking_url,
+            flight_booking_url,
+            hotel_booking_url,
+        )
+        _flight_link = flight_booking_url(
+            context.origin_airport or trip_summary.origin_city,
+            context.destination_city,
+            context.travel_start_date,
+        ) or None
+
         flights: List[FlightOption] = []
         raw_flights = db_results.get(PlannerTaskType.FETCH_FLIGHTS.value, "")
         if raw_flights and not raw_flights.startswith("[Web source]"):
@@ -287,6 +345,7 @@ def _build_final_plan(
                         airline=f.get("airline", ""),
                         flight_number=f.get("flight_number", ""),
                         price=f.get("price"),
+                        booking_url=_flight_link,
                     ))
             except (json.JSONDecodeError, TypeError):
                 pass
@@ -296,10 +355,16 @@ def _build_final_plan(
         if raw_hotels:
             try:
                 for h in json.loads(raw_hotels)[:5]:
+                    name = h.get("name", "")
                     hotels.append(HotelOption(
-                        name=h.get("name", ""),
+                        name=name,
                         price_per_night=h.get("price_per_night"),
                         stars=h.get("stars"),
+                        booking_url=hotel_booking_url(
+                            context.destination_city, name=name,
+                            checkin=context.travel_start_date,
+                            checkout=context.travel_end_date,
+                        ) or None,
                     ))
             except (json.JSONDecodeError, TypeError):
                 pass
@@ -309,10 +374,14 @@ def _build_final_plan(
         if raw_acts:
             try:
                 for a in json.loads(raw_acts)[:5]:
+                    name = a.get("name", "")
                     activities.append(ActivityItem(
-                        name=a.get("name", ""),
+                        name=name,
                         category=a.get("category", ""),
                         price=a.get("price"),
+                        booking_url=attraction_booking_url(
+                            name, context.destination_city,
+                        ) or None,
                     ))
             except (json.JSONDecodeError, TypeError):
                 pass
@@ -333,6 +402,8 @@ def _build_final_plan(
 
         # Web enrichment
         web_enrichment = WebEnrichment()
+        if connections:
+            web_enrichment.point_to_point = connections
         raw_geo = web_results.get(PlannerTaskType.GEOCODE_LOCATION.value, "")
         if raw_geo:
             try:

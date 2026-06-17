@@ -95,6 +95,10 @@ class TransportAgent(BaseSubAgent):
                     "airline":  f["airline"],
                     "price":    f["price"],
                     "duration": f.get("duration", ""),
+                    # Clock times carried through for the critic's time-conflict
+                    # engine (Task 2.4); empty string when SerpAPI omits them.
+                    "departure_time": f.get("departure_time", ""),
+                    "arrival_time":   f.get("arrival_time", ""),
                     "source":   "Google Flights (live)",
                 }
                 for f in live
