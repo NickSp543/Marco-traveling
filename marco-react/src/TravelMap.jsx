@@ -101,8 +101,8 @@ export default function TravelMap({ hotels = [], activities = [], coords, destin
 
     import('leaflet').then(({ default: L }) => {
       const tile = isDark
-        ? 'https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png'
-        : 'https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png';
+        ? 'https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png'
+        : 'https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png';
 
       const map = L.map(containerRef.current, {
         center: [coords.lat, coords.lng],
@@ -193,15 +193,15 @@ export default function TravelMap({ hotels = [], activities = [], coords, destin
       <style>{`
         .travel-tooltip { background:transparent!important; border:none!important; box-shadow:none!important; }
         .travel-tooltip::before { display:none!important; }
-        .tt-inner { background:rgba(15,15,25,0.95); border:1px solid rgba(255,255,255,0.12); border-radius:10px; padding:10px 14px; min-width:140px; backdrop-filter:blur(8px); }
+        .tt-inner { background:rgba(255,255,255,0.97); border:1px solid rgba(0,0,0,0.1); border-radius:10px; padding:10px 14px; min-width:140px; backdrop-filter:blur(8px); box-shadow:0 4px 16px rgba(0,0,0,0.12); }
         .tt-head { display:flex; align-items:center; gap:7px; margin-bottom:3px; }
         .tt-emoji { font-size:17px; }
-        .tt-name { font-weight:700; font-size:13px; color:#fff; white-space:nowrap; }
-        .tt-sub { font-size:11px; color:rgba(255,255,255,0.55); margin-bottom:4px; }
+        .tt-name { font-weight:700; font-size:13px; color:#1a1a2e; white-space:nowrap; }
+        .tt-sub { font-size:11px; color:rgba(0,0,0,0.5); margin-bottom:4px; }
         .tt-type { font-size:10px; font-weight:700; letter-spacing:0.8px; }
-        .leaflet-control-zoom { border:none!important; }
-        .leaflet-control-zoom a { background:rgba(20,20,35,0.9)!important; color:#fff!important; border:1px solid rgba(255,255,255,0.15)!important; border-radius:8px!important; margin-bottom:4px!important; }
-        .leaflet-control-zoom a:hover { background:rgba(40,40,60,0.95)!important; }
+        .leaflet-control-zoom { border:none!important; box-shadow:0 2px 8px rgba(0,0,0,0.15)!important; }
+        .leaflet-control-zoom a { background:#fff!important; color:#444!important; border:1px solid rgba(0,0,0,0.1)!important; border-radius:8px!important; margin-bottom:4px!important; font-weight:600!important; }
+        .leaflet-control-zoom a:hover { background:#f5f5f5!important; color:#111!important; }
       `}</style>
 
       <div style={{ display: 'flex', gap: 14, height: '100%', minHeight: 380 }}>
@@ -214,10 +214,10 @@ export default function TravelMap({ hotels = [], activities = [], coords, destin
         }}>
           {loading && totalRef.current > 0 && (
             <div style={{ padding: '0 4px' }}>
-              <div style={{ fontSize: 11, color: 'rgba(255,255,255,0.45)', marginBottom: 6 }}>
+              <div style={{ fontSize: 11, color: 'rgba(0,0,0,0.45)', marginBottom: 6 }}>
                 Finding locations… {progress}%
               </div>
-              <div style={{ height: 3, background: 'rgba(255,255,255,0.1)', borderRadius: 3 }}>
+              <div style={{ height: 3, background: 'rgba(0,0,0,0.08)', borderRadius: 3 }}>
                 <div style={{ height: '100%', width: `${progress}%`, background: '#8b5cf6', borderRadius: 3, transition: 'width 0.3s' }} />
               </div>
             </div>
@@ -252,9 +252,9 @@ export default function TravelMap({ hotels = [], activities = [], coords, destin
           {!loading && pins.length > 1 && (
             <div style={{
               position: 'absolute', top: 12, left: 12, zIndex: 800,
-              background: 'rgba(15,15,25,0.9)', border: '1px solid rgba(255,255,255,0.12)',
-              borderRadius: 20, padding: '5px 12px', fontSize: 11, color: 'rgba(255,255,255,0.8)',
-              backdropFilter: 'blur(8px)', display: 'flex', alignItems: 'center', gap: 6,
+              background: 'rgba(255,255,255,0.92)', border: '1px solid rgba(0,0,0,0.1)',
+              borderRadius: 20, padding: '5px 12px', fontSize: 11, color: 'rgba(0,0,0,0.7)',
+              backdropFilter: 'blur(8px)', boxShadow: '0 2px 8px rgba(0,0,0,0.1)', display: 'flex', alignItems: 'center', gap: 6,
             }}>
               {['hotel', 'activity', 'airport'].map(t => {
                 const count = pins.filter(p => p.type === t).length;
@@ -279,8 +279,8 @@ function SidebarItem({ pin, active, onHover, onClick }) {
       style={{
         display: 'flex', alignItems: 'center', gap: 10,
         padding: '7px 10px', borderRadius: 10, cursor: 'pointer', marginBottom: 3,
-        background: active ? `${color}22` : 'rgba(255,255,255,0.03)',
-        border: `1px solid ${active ? color + '55' : 'rgba(255,255,255,0.06)'}`,
+        background: active ? `${color}18` : 'rgba(0,0,0,0.03)',
+        border: `1px solid ${active ? color + '66' : 'rgba(0,0,0,0.07)'}`,
         transition: 'all 0.15s',
       }}
     >
@@ -291,11 +291,11 @@ function SidebarItem({ pin, active, onHover, onClick }) {
         transition: 'box-shadow 0.2s',
       }}>{emoji}</div>
       <div style={{ flex: 1, minWidth: 0 }}>
-        <div style={{ fontSize: 12, fontWeight: 600, color: '#fff', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+        <div style={{ fontSize: 12, fontWeight: 600, color: '#1a1a2e', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
           {pin.name}
         </div>
         {pin.sub && (
-          <div style={{ fontSize: 10, color: 'rgba(255,255,255,0.45)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', marginTop: 1 }}>
+          <div style={{ fontSize: 10, color: 'rgba(0,0,0,0.45)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', marginTop: 1 }}>
             {pin.sub}
           </div>
         )}
