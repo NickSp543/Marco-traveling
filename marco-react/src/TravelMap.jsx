@@ -55,7 +55,7 @@ function makeIcon(L, type, active = false) {
   });
 }
 
-export default function TravelMap({ hotels = [], activities = [], coords, destinationCity, originAirport }) {
+export default function TravelMap({ hotels = [], activities = [], coords, destinationCity, originAirport, highlightName }) {
   const containerRef = useRef(null);
   const mapRef       = useRef(null);
   const markersRef   = useRef({});
@@ -69,15 +69,26 @@ export default function TravelMap({ hotels = [], activities = [], coords, destin
   const [filter,    setFilter]    = useState('all');
   const totalRef = useRef(0);
 
+  // Resilience: if the backend didn't supply coordinates, geocode the
+  // destination city on the client so the map still renders.
+  const [selfCoords, setSelfCoords] = useState(null);
+  const activeCoords = coords || selfCoords;
+  useEffect(() => {
+    if (coords || !destinationCity) return;
+    let cancelled = false;
+    geocode(destinationCity).then(c => { if (c && !cancelled) setSelfCoords(c); });
+    return () => { cancelled = true; };
+  }, [coords, destinationCity]);
+
   // ── geocode all places ───────────────────────────────────────────────────
   useEffect(() => {
-    if (!coords) return;
+    if (!activeCoords) return;
     let cancelled = false;
     const run = async () => {
       setLoading(true);
       setGeocoded(0);
       const result = [];
-      result.push({ id: 'dest', type: 'destination', lat: coords.lat, lng: coords.lng, name: destinationCity || 'Destination', sub: 'City Centre', order: -1 });
+      result.push({ id: 'dest', type: 'destination', lat: activeCoords.lat, lng: activeCoords.lng, name: destinationCity || 'Destination', sub: 'City Centre', order: -1 });
 
       const tasks = [];
       if (originAirport) tasks.push({ kind: 'airport', query: `${originAirport} international airport`, id: 'airport', name: `${originAirport} Airport`, sub: 'Departure Airport', order: 999 });
@@ -98,14 +109,14 @@ export default function TravelMap({ hotels = [], activities = [], coords, destin
     };
     run();
     return () => { cancelled = true; };
-  }, [coords, hotels, activities, destinationCity, originAirport]);
+  }, [activeCoords, hotels, activities, destinationCity, originAirport]);
 
   // ── init Leaflet ─────────────────────────────────────────────────────────
   useEffect(() => {
-    if (!coords || !containerRef.current || mapRef.current) return;
+    if (!activeCoords || !containerRef.current || mapRef.current) return;
     import('leaflet').then(({ default: L }) => {
       const map = L.map(containerRef.current, {
-        center: [coords.lat, coords.lng],
+        center: [activeCoords.lat, activeCoords.lng],
         zoom: 13,
         zoomControl: false,
         attributionControl: false,
@@ -115,7 +126,7 @@ export default function TravelMap({ hotels = [], activities = [], coords, destin
       mapRef.current = map;
     });
     return () => { if (mapRef.current) { mapRef.current.remove(); mapRef.current = null; } };
-  }, [coords]);
+  }, [activeCoords]);
 
   // ── sync markers + route line + fit bounds ───────────────────────────────
   useEffect(() => {
@@ -219,6 +230,16 @@ export default function TravelMap({ hotels = [], activities = [], coords, destin
       setTimeout(() => markersRef.current[pin.id]?.openTooltip(), 1100);
     }
   }, []);
+
+  // ── external highlight (itinerary row → map pin) ─────────────────────────
+  useEffect(() => {
+    if (!highlightName || !pins.length) return;
+    const needle = String(highlightName).toLowerCase();
+    const pin =
+      pins.find(p => p.name && p.name.toLowerCase() === needle) ||
+      pins.find(p => p.name && (p.name.toLowerCase().includes(needle) || needle.includes(p.name.toLowerCase())));
+    if (pin) flyTo(pin);
+  }, [highlightName, pins, flyTo]);
 
   const progress = totalRef.current > 0 ? Math.round((geocoded / totalRef.current) * 100) : 100;
 

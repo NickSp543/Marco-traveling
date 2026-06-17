@@ -189,3 +189,98 @@ async def test_build_connections_no_hotel_or_attractions():
     assert await routing.build_connections(city="Paris", hotel_name="", attraction_names=["X"]) == []
     assert await routing.build_connections(city="Paris", hotel_name="H", attraction_names=[]) == []
     assert await routing.build_connections(city="", hotel_name="H", attraction_names=["X"]) == []
+
+
+# ── Day-by-day itinerary builder ─────────────────────────────────────────────
+
+from types import SimpleNamespace
+from src.services.itinerary import build_itinerary
+
+
+def _ctx(days, city="Paris"):
+    return SimpleNamespace(duration_days=days, destination_city=city)
+
+
+def _flights(arrival, price=400, airline="ITA"):
+    return {"fetch_live_flights": json.dumps([{"airline": airline, "price": price, "arrival_time": arrival}])}
+
+
+def _all_sorted(plan):
+    for d in plan:
+        times = [it["time"] for it in d["items"]]
+        if times != sorted(times):
+            return False
+    return True
+
+
+def test_itinerary_day_count_matches_duration():
+    plan = build_itinerary(context=_ctx(5), task_results=_flights("2026-07-17 13:40"),
+                           hotel_name="Ibis", activity_names=["A", "B", "C"], connections=[])
+    assert [d["day"] for d in plan] == [1, 2, 3, 4, 5]
+    assert _all_sorted(plan)
+
+
+def test_itinerary_zero_duration_guarded():
+    assert build_itinerary(context=_ctx(0), task_results={}, hotel_name="H", activity_names=[], connections=[]) == []
+
+
+def test_itinerary_day1_anchored_by_arrival():
+    plan = build_itinerary(context=_ctx(3), task_results=_flights("2026-07-17 13:40"),
+                           hotel_name="Ibis", activity_names=["A", "B"], connections=[])
+    day1 = plan[0]["items"]
+    assert day1[0]["type"] == "flight" and day1[0]["time"] == "13:40"
+    # check-in comes after landing
+    checkin = next(i for i in day1 if i["type"] == "checkin")
+    assert checkin["time"] >= "13:40"
+
+
+def test_itinerary_late_arrival_no_activities_or_dinner_and_checkin_after_landing():
+    plan = build_itinerary(context=_ctx(3), task_results=_flights("2026-07-17 23:50"),
+                           hotel_name="Hotel X", activity_names=["A", "B"], connections=[])
+    day1 = plan[0]["items"]
+    assert "late arrival" in plan[0]["title"]
+    assert not any(i["type"] in ("activity", "meal") for i in day1)   # nothing after a 23:50 landing
+    checkin = next(i for i in day1 if i["type"] == "checkin")
+    assert checkin["time"] >= "23:50"
+    assert _all_sorted(plan)
+
+
+def test_itinerary_last_day_has_checkout():
+    plan = build_itinerary(context=_ctx(4), task_results=_flights("2026-07-17 10:00"),
+                           hotel_name="Ibis", activity_names=["A", "B", "C", "D", "E"], connections=[])
+    assert any(i["type"] == "checkout" for i in plan[-1]["items"])
+
+
+def test_itinerary_transit_hint_attached_from_connections():
+    conns = [{"to": "Louvre", "est_minutes": 15, "network": "RATP Metro"}]
+    plan = build_itinerary(context=_ctx(2), task_results=_flights("2026-07-17 12:00"),
+                           hotel_name="Ibis", activity_names=["Louvre"], connections=conns)
+    louvre = next((i for d in plan for i in d["items"] if i["title"] == "Louvre"), None)
+    assert louvre is not None and "RATP Metro" in louvre["transit"]
+
+
+def test_itinerary_no_flight_data_uses_default_checkin():
+    plan = build_itinerary(context=_ctx(2), task_results={}, hotel_name="Y", activity_names=["A"], connections=[])
+    day1 = plan[0]["items"]
+    assert not any(i["type"] == "flight" for i in day1)
+    assert any(i["type"] == "checkin" and i["time"] == "15:00" for i in day1)
+
+
+def test_itinerary_weaves_restaurants_into_meals():
+    plan = build_itinerary(context=_ctx(3), task_results=_flights("2026-07-17 10:00"),
+                           hotel_name="Ibis", activity_names=["Louvre"],
+                           restaurant_names=["Chez Janou", "Café de Flore"], connections=[])
+    meals = [i for d in plan for i in d["items"] if i["type"] == "meal"]
+    assert meals and any("Chez Janou" in m["title"] or "Café de Flore" in m["title"] for m in meals)
+
+
+def test_itinerary_no_empty_days_with_few_activities():
+    # 5 days but only 2 activities — later days must still be filled (meals + explore),
+    # never left blank. Every non-arrival day has at least 2 items.
+    plan = build_itinerary(context=_ctx(5), task_results=_flights("2026-07-17 10:00"),
+                           hotel_name="Ibis", activity_names=["A", "B"],
+                           restaurant_names=["R1", "R2"], event_names=["Jazz Fest"], connections=[])
+    for d in plan[1:]:
+        assert len(d["items"]) >= 2, f"day {d['day']} too empty: {d['items']}"
+    # the single event should have been used to fill a slot somewhere
+    assert any(i["type"] == "event" for d in plan for i in d["items"])

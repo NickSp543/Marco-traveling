@@ -153,6 +153,19 @@ async def generate_final_plan(
 
     routing_md = render_connections_md(connections, hotel_name)
 
+    # Day-by-day timeline schedule (deterministic) — powers the interactive UI.
+    from src.services.itinerary import build_itinerary
+    restaurant_names, event_names = _select_restaurants_and_events(db_results)
+    itinerary = build_itinerary(
+        context=context,
+        task_results=task_results,
+        hotel_name=hotel_name,
+        activity_names=attraction_names,
+        restaurant_names=restaurant_names,
+        event_names=event_names,
+        connections=connections,
+    )
+
     sep = "\n\n---\n\n"
     parts = [section1, section2]
     if routing_md:
@@ -169,6 +182,7 @@ async def generate_final_plan(
         markdown=markdown,
         used_web=bool(web_results),
         connections=connections,
+        itinerary=itinerary,
     )
 
     return markdown, structured
@@ -195,6 +209,27 @@ def _select_hotel_and_attractions(db_results: Dict[str, str]) -> Tuple[str, List
         pass
 
     return hotel_name, attractions
+
+
+def _select_restaurants_and_events(db_results: Dict[str, str]) -> Tuple[List[str], List[str]]:
+    """Pull restaurant + event names to flesh out the day-by-day timeline (Task 2.5/UI)."""
+    restaurants: List[str] = []
+    try:
+        rows = json.loads(db_results.get(PlannerTaskType.FETCH_RESTAURANTS.value, "") or "[]")
+        if isinstance(rows, list):
+            restaurants = [r.get("name", "").strip() for r in rows if r.get("name")]
+    except (json.JSONDecodeError, TypeError):
+        pass
+
+    events: List[str] = []
+    try:
+        rows = json.loads(db_results.get(PlannerTaskType.EVENTS_FINDER.value, "") or "[]")
+        if isinstance(rows, list):
+            events = [e.get("name", "").strip() for e in rows if e.get("name")]
+    except (json.JSONDecodeError, TypeError):
+        pass
+
+    return restaurants, events
 
 
 async def generate_notes_section(
@@ -308,6 +343,7 @@ def _build_final_plan(
     markdown: str,
     used_web: bool,
     connections: Optional[List[dict]] = None,
+    itinerary: Optional[List[dict]] = None,
 ) -> FinalPlan:
     """Assembles a FinalPlan from parsed tool results. Never raises."""
     try:
@@ -346,6 +382,8 @@ def _build_final_plan(
                         flight_number=f.get("flight_number", ""),
                         price=f.get("price"),
                         booking_url=_flight_link,
+                        departure_time=f.get("departure_time") or None,
+                        arrival_time=f.get("arrival_time") or None,
                     ))
             except (json.JSONDecodeError, TypeError):
                 pass
@@ -459,6 +497,7 @@ def _build_final_plan(
             planning_mode=planning_mode,
             used_web_source=used_web,
             raw_markdown=markdown,
+            itinerary=itinerary or [],
         )
 
     except Exception as exc:

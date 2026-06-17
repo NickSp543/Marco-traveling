@@ -29,6 +29,8 @@ class FlightOption:
     flight_number: str = ""
     price: Optional[float] = None
     booking_url: Optional[str] = None   # Task 2.6 — bookable deep-link
+    departure_time: Optional[str] = None  # Task 2.4 — clock time when available
+    arrival_time: Optional[str] = None
 
 
 @dataclass
@@ -80,6 +82,7 @@ class FinalPlan:
     planning_mode: str = "full_planning"
     used_web_source: bool = False
     raw_markdown: str = ""
+    itinerary: List[dict] = field(default_factory=list)  # day-by-day timeline schedule
 
     def model_dump(self) -> dict:
         """Pydantic-compatible serialisation for callers that expect model_dump()."""

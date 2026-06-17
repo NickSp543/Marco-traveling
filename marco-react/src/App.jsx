@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef, useCallback, useReducer, useMemo } from 'react';
 import { GoogleOAuthProvider, GoogleLogin } from '@react-oauth/google';
 import TravelMap from './TravelMap';
+import DayItinerary from './DayItinerary';
 
 const GOOGLE_CLIENT_ID = "388288217908-4vq5iopigfi4nd0h0lvu4o3c3ksstp6m.apps.googleusercontent.com";
 
@@ -38,8 +39,48 @@ function renderMarkdown(text) {
     .replace(/<p class="md-p"><\/p>/g, '');
 }
 
+// A full plan answer is long and structured ("# Section 1 …"). In the chat we
+// show a one-line summary with a toggle, so the conversation stays readable —
+// the rich detail lives in the day-by-day timeline + component cards below.
+function planSummary(text) {
+  const dest = text.match(/Destination:\s*([^\n,]+)/i)?.[1]?.trim();
+  const dur  = text.match(/Duration:\s*([^\n]+)/i)?.[1]?.trim();
+  const budget = text.match(/(?:Total budget|Budget):\s*([^\n]+)/i)?.[1]?.trim();
+  const bits = [dest, dur, budget].filter(Boolean);
+  return bits.length ? bits.join(' · ') : 'Your trip plan is ready.';
+}
+
 const MemoizedMessage = React.memo(({ msg }) => {
-  const renderedContent = useMemo(() => renderMarkdown(msg.content), [msg.content]);
+  const isBigPlan = msg.role === 'assistant' &&
+    (/^#\s*Section\s*1/m.test(msg.content) || msg.content.length > 700);
+  const [expanded, setExpanded] = useState(false);
+  const renderedContent = useMemo(
+    () => (isBigPlan && !expanded ? '' : renderMarkdown(msg.content)),
+    [msg.content, isBigPlan, expanded]
+  );
+
+  if (isBigPlan) {
+    return (
+      <div className="bubble bubble-agent">
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 600 }}>
+          <span>✅</span><span>Your plan is ready — {planSummary(msg.content)}</span>
+        </div>
+        <div style={{ fontSize: 13, opacity: 0.75, marginTop: 4 }}>
+          See the day-by-day timeline and component cards below.
+        </div>
+        <button
+          onClick={() => setExpanded(v => !v)}
+          style={{ marginTop: 8, background: 'transparent', border: '1px solid currentColor',
+                   borderRadius: 8, padding: '4px 10px', fontSize: 12, fontWeight: 600,
+                   cursor: 'pointer', opacity: 0.8 }}
+        >
+          {expanded ? 'Hide full text ▴' : 'Show full text ▾'}
+        </button>
+        {expanded && <div style={{ marginTop: 12 }} dangerouslySetInnerHTML={{ __html: renderedContent }} />}
+      </div>
+    );
+  }
+
   return (
     <div className={`bubble ${msg.role === 'user' ? 'bubble-user' : 'bubble-agent'}`}>
       {msg.role === 'assistant' ? <div dangerouslySetInnerHTML={{ __html: renderedContent }} /> : msg.content}
@@ -208,6 +249,7 @@ export default function App() {
   const [hasStartedChat, setHasStartedChat]   = useState(false);
   const [agentState, setAgentState]           = useState({});
   const [activeCard, setActiveCard]           = useState(null);
+  const [mapHighlight, setMapHighlight]       = useState(null);   // itinerary row → map pin sync
   const [panelMode, setPanelMode]             = useState('split');
   const [formDest, setFormDest]               = useState('');
   const [formDates, setFormDates]             = useState('');
@@ -1024,6 +1066,26 @@ export default function App() {
                   )}
                   {/* --- END OF HITL SECTION --- */}
 
+                  {/* --- DAY-BY-DAY TIMELINE (interactive, synced to map) --- */}
+                  {(() => {
+                    const itinerary = agentState?.final_plan?.itinerary || [];
+                    if (!itinerary.length) return null;
+                    return (
+                      <DayItinerary
+                        itinerary={itinerary}
+                        t={t}
+                        dark={dark}
+                        onSelectItem={(item) => {
+                          // Strip the "Check in — " / "Check out — " prefix so the
+                          // name matches the geocoded map pin.
+                          const name = (item.title || '').replace(/^Check (in|out)\s+[—-]\s*/i, '').trim();
+                          setMapHighlight(name);
+                          setActiveCard('map');
+                        }}
+                      />
+                    );
+                  })()}
+
                   <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 20 }}>
                     <h3 style={{ fontSize: 20, fontWeight: 700, color: t.text }}>Itinerary Components</h3>
                     {criticData && (
@@ -1127,7 +1189,7 @@ export default function App() {
                   padding: '32px 32px 40px', maxWidth: 650, width: '100%', maxHeight: '85vh', overflowY: 'auto',
                   boxShadow: `0 24px 60px ${dark?'rgba(0,0,0,0.6)':'rgba(0,0,0,0.1)'}`, position: 'relative'
                 }}>
-                  <button onClick={() => setActiveCard(null)} style={{ position: 'absolute', top: 24, right: 24, background: dark?'rgba(255,255,255,0.05)':'rgba(0,0,0,0.05)', border: 'none', color: t.muted, cursor: 'pointer', padding: 8, borderRadius: '50%', display: 'flex', alignItems: 'center', justifyContent: 'center', transition: 'all 0.2s' }} onMouseEnter={e => e.currentTarget.style.background = dark?'rgba(255,255,255,0.1)':'rgba(0,0,0,0.1)'} onMouseLeave={e => e.currentTarget.style.background = dark?'rgba(255,255,255,0.05)':'rgba(0,0,0,0.05)'}>
+                  <button onClick={() => { setActiveCard(null); setMapHighlight(null); }} style={{ position: 'absolute', top: 24, right: 24, background: dark?'rgba(255,255,255,0.05)':'rgba(0,0,0,0.05)', border: 'none', color: t.muted, cursor: 'pointer', padding: 8, borderRadius: '50%', display: 'flex', alignItems: 'center', justifyContent: 'center', transition: 'all 0.2s' }} onMouseEnter={e => e.currentTarget.style.background = dark?'rgba(255,255,255,0.1)':'rgba(0,0,0,0.1)'} onMouseLeave={e => e.currentTarget.style.background = dark?'rgba(255,255,255,0.05)':'rgba(0,0,0,0.05)'}>
                     <Icons.X size={18} />
                   </button>
                   
@@ -1151,8 +1213,10 @@ export default function App() {
                     const hotels  = agentState?.final_plan?.hotels || [];
                     const acts    = agentState?.final_plan?.activities || [];
                     const airport = agentState?.final_plan?.trip_summary?.origin_airport || '';
-                    const googleUrl = coords ? `https://www.google.com/maps/search/${encodeURIComponent(dest)}/@${coords.lat},${coords.lng},14z` : null;
-                    if (!coords) return null;
+                    const googleUrl = coords
+                      ? `https://www.google.com/maps/search/${encodeURIComponent(dest)}/@${coords.lat},${coords.lng},14z`
+                      : `https://www.google.com/maps/search/${encodeURIComponent(dest)}`;
+                    if (!coords && (!dest || dest === 'Destination')) return null;
                     return (
                       <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
                         <div style={{ height: 420 }}>
@@ -1163,6 +1227,7 @@ export default function App() {
                             destinationCity={dest}
                             originAirport={airport}
                             isDark={true}
+                            highlightName={mapHighlight}
                           />
                         </div>
                         {googleUrl && (
@@ -1185,6 +1250,7 @@ export default function App() {
 
                   <div style={{ color: t.text, fontSize: 14, lineHeight: 1.7 }}>
                     {(() => {
+                      if (activeCard === 'map') return null;  // map renders its own content above
                       const isCacheHit = agentState?.cache_status && agentState.cache_status.toLowerCase() === 'hit';
                       const cacheAnswer = agentState?.cache_answer;
                       let rawData = agentState?.planner_task_results?.[activeCard] 
