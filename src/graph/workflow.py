@@ -60,6 +60,7 @@ from src.graph.router import (
     route_after_validator,
 )
 from src.graph.state import AgentState
+from src.utils.timing import timed_node
 
 settings.cache_dir.mkdir(parents=True, exist_ok=True)
 
@@ -79,18 +80,20 @@ def build_graph(checkpointer=None):
     builder = StateGraph(AgentState)
 
     # ── Nodes ─────────────────────────────────────────────────────────────────
-    builder.add_node("extract_metadata",    extract_metadata)
-    builder.add_node("validator",           run_validator)
-    builder.add_node("resume_hitl_context", resume_hitl_context_node)
-    builder.add_node("master_orchestrator", master_orchestrator_node)
-    builder.add_node("preferences_memory",  preferences_memory_node)
-    builder.add_node("researcher",          researcher_node)
-    builder.add_node("cache_check",         cache_check_node)
-    builder.add_node("master_planner",      master_planner_node)
-    builder.add_node("critic",              critic_node)
-    builder.add_node("hitl_approval",       hitl_approval_node)
-    builder.add_node("cache_store",         cache_store_node)
-    builder.add_node("summarizer",          summarizer_node)
+    # Each node is wrapped with timed_node so every invocation emits a
+    # node.<name> timing event to logs/timings.jsonl.
+    builder.add_node("extract_metadata",    timed_node("extract_metadata", extract_metadata))
+    builder.add_node("validator",           timed_node("validator", run_validator))
+    builder.add_node("resume_hitl_context", timed_node("resume_hitl_context", resume_hitl_context_node))
+    builder.add_node("master_orchestrator", timed_node("master_orchestrator", master_orchestrator_node))
+    builder.add_node("preferences_memory",  timed_node("preferences_memory", preferences_memory_node))
+    builder.add_node("researcher",          timed_node("researcher", researcher_node))
+    builder.add_node("cache_check",         timed_node("cache_check", cache_check_node))
+    builder.add_node("master_planner",      timed_node("master_planner", master_planner_node))
+    builder.add_node("critic",              timed_node("critic", critic_node))
+    builder.add_node("hitl_approval",       hitl_approval_node)  # not timed: blocks on user input
+    builder.add_node("cache_store",         timed_node("cache_store", cache_store_node))
+    builder.add_node("summarizer",          timed_node("summarizer", summarizer_node))
 
     # ── Edges ─────────────────────────────────────────────────────────────────
     builder.add_edge(START, "extract_metadata")

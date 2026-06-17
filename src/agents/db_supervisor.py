@@ -83,12 +83,17 @@ class DBSupervisor:
             logger.info("DBSupervisor: all DB results already covered, skipping dispatch.")
             return {}
 
+        from src.utils.timing import record as _record
+        import time as _t
+
         async def _run_tracked(agent):
             name = getattr(agent, "agent_name", agent.__class__.__name__)
             mark_agent_started(name)
+            _start = _t.perf_counter()
             try:
                 return await agent.run(context=context)
             finally:
+                _record(f"dbagent.{name}", (_t.perf_counter() - _start) * 1000)
                 mark_agent_done(name)
 
         results = await asyncio.gather(

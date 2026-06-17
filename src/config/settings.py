@@ -87,6 +87,12 @@ class Settings(BaseSettings):
     max_hitl_edit_attempts: int = 5
     enrichment_timeout_seconds: float = 10.0
     planner_timeout_seconds: float = 150.0
+    # Per-agent wall-clock cap on a single Tier 2 web ReAct agent. Because the
+    # web tier runs via asyncio.gather, the slowest agent sets wave latency; this
+    # bounds the tail so one stalled agent (slow LLM/Tavily/rate-limit backoff)
+    # can't drag the whole request. On timeout the agent is skipped and the plan
+    # proceeds on DB + static fallback data.
+    web_agent_timeout_seconds: float = 22.0
 
     # Unbounded-consumption circuit breaker (Task 1.9 / LLM10). Hard cap on the
     # number of WebSupervisor dispatch rounds a single turn may trigger before the

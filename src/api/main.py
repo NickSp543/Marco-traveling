@@ -14,6 +14,9 @@ from pydantic import BaseModel
 from langgraph.errors import GraphInterrupt
 from langgraph.types import Command
 
+from src.utils.timing import set_request, record
+import time as _time
+
 try:
     from src.graph.workflow import graph as travel_graph
 except Exception as _graph_err:
@@ -168,6 +171,9 @@ def chat_stream(session_id: str, message: str):
     }
 
     def event_generator():
+        req_id = f"{session_id}:{int(_time.time())}"
+        set_request(req_id, message)
+        _req_start = _time.perf_counter()
         try:
             for chunk in travel_graph.stream(
                 input_state,
@@ -178,12 +184,14 @@ def chat_stream(session_id: str, message: str):
                     payload = json.dumps({"type": "node", "node": node_name})
                     yield f"data: {payload}\n\n"
 
+            record("request.total", (_time.perf_counter() - _req_start) * 1000)
             state = travel_graph.get_state(config)
             hitl = bool(state and state.next)
             reply = _last_ai_content(state)
             yield f"data: {json.dumps({'type': 'done', 'reply': reply, 'hitl': hitl, 'query': _get_planning_query(state), 'cache_matched_query': _get_cache_matched_query(state)})}\n\n"
 
         except GraphInterrupt:
+            record("request.total", (_time.perf_counter() - _req_start) * 1000)
             state = travel_graph.get_state(config)
             reply = _last_ai_content(state)
             yield f"data: {json.dumps({'type': 'done', 'reply': reply, 'hitl': True, 'query': _get_planning_query(state), 'cache_matched_query': _get_cache_matched_query(state)})}\n\n"

@@ -296,6 +296,14 @@ async def fetch_country_metadata(country_name: str) -> str:
 # ── Tavily search — shared logic + four domain-specific @tool wrappers ────────
 
 _TAVILY_QUERY_MAX = 200
+# Hard wall-clock cap on a single Tavily search. Without it a slow/unreachable
+# Tavily endpoint (or provider-side rate-limit backoff) can stall a web ReAct
+# agent for 60s+, which was a major source of tail latency. On timeout we return
+# the safe fallback and let the planner proceed on DB/static data.
+_TAVILY_TIMEOUT_SECONDS = 8.0
+# Cap per-result content so the ReAct LLM isn't fed huge documents (large input
+# tokens directly slow down each Groq round-trip).
+_TAVILY_CONTENT_CHARS = 1200
 
 
 async def _tavily_search(query: str) -> str:
@@ -309,13 +317,21 @@ async def _tavily_search(query: str) -> str:
 
     try:
         search = TavilySearchResults(max_results=2, tavily_api_key=api_key)
-        # search.invoke() is synchronous — offload to thread pool.
-        results = await asyncio.to_thread(search.invoke, query)
+        # search.invoke() is synchronous — offload to thread pool, bounded by a
+        # hard timeout so one slow search can't stall the whole planner.
+        results = await asyncio.wait_for(
+            asyncio.to_thread(search.invoke, query),
+            timeout=_TAVILY_TIMEOUT_SECONDS,
+        )
         if not results:
             return "Search Engine: query returned no results."
         return "\n\n".join(
-            f"Source: {r.get('url')}\nContent: {r.get('content')}" for r in results
+            f"Source: {r.get('url')}\nContent: {str(r.get('content') or '')[:_TAVILY_CONTENT_CHARS]}"
+            for r in results
         )
+    except asyncio.TimeoutError:
+        logger.warning("_tavily_search. status=timeout seconds=%.1f", _TAVILY_TIMEOUT_SECONDS)
+        return "Search Engine: search timed out, falling back to offline data."
     except Exception as exc:
         logger.error("_tavily_search. status=exception error=%s", exc)
         return "Search Engine: request failed, falling back to offline data."
