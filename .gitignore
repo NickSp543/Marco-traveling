@@ -6,8 +6,9 @@ venv/
 .venv/
 env/
 
+graphify-out/
+.claude/
 CLAUDE.md
-
 CLAUDE.md
 
 # Python

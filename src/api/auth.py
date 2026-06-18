@@ -129,15 +129,12 @@ def current_user(request: Request) -> str:
         raise HTTPException(status_code=401, detail="Invalid session")
 
 
-def require_session_owner(
-    session_id: str, user_sub: str = Depends(current_user)
-) -> str:
-    """FastAPI dependency: enforce that `user_sub` owns `session_id`.
+def assert_session_owner(session_id: str, user_sub: str) -> str:
+    """Core claim-on-first-use ownership check (no FastAPI wiring).
 
-    Claim-on-first-use: if the session has no owner yet (new session, or one
-    created before Stage 2), the current user claims it; otherwise ownership is
-    asserted and a mismatch raises 403. `session_id` is resolved from the path
-    parameter of the protected route.
+    Shared by the `require_session_owner` dependency (path-param routes) and by
+    routes that carry `session_id` in the request *body* (e.g. POST /chat), where
+    the dependency's path-param resolution does not apply. Raises 403 on mismatch.
     """
     conn = _conn()
     try:
@@ -168,6 +165,14 @@ def require_session_owner(
         )
         raise HTTPException(status_code=403, detail="You do not have access to this session")
     return session_id
+
+
+def require_session_owner(
+    session_id: str, user_sub: str = Depends(current_user)
+) -> str:
+    """FastAPI dependency: enforce that `user_sub` owns `session_id` (from the
+    route's path parameter). Thin wrapper over `assert_session_owner`."""
+    return assert_session_owner(session_id, user_sub)
 
 
 def list_owned_sessions(user_sub: str) -> List[str]:

@@ -26,7 +26,7 @@ from src.api.validation import (
     SessionIdPath, MessageQuery, CaptchaQuery,
 )
 from src.api.auth import (
-    current_user, require_session_owner, issue_session_cookie,
+    current_user, require_session_owner, assert_session_owner, issue_session_cookie,
     list_owned_sessions, delete_owned_session,
 )
 from src.utils.timing import set_request, record
@@ -201,11 +201,16 @@ def _get_cache_matched_query(state) -> str:
 # ── POST /chat ────────────────────────────────────────────────────────────────
 @app.post("/chat")
 @limiter.limit("10/minute")
-def chat(request: Request, body: ChatRequest):
+def chat(request: Request, body: ChatRequest, user_sub: str = Depends(current_user)):
     import logging
     logger = logging.getLogger(__name__)
     if travel_graph is None:
         raise HTTPException(status_code=503, detail="Graph not loaded — check server logs for startup errors.")
+
+    # Vector 3: session_id arrives in the BODY here, so the path-based
+    # require_session_owner dependency doesn't apply — assert ownership manually.
+    # Without this, any caller could drive/read another user's thread (IDOR).
+    assert_session_owner(body.session_id, user_sub)
 
     config = {"configurable": {"thread_id": body.session_id}}
     input_state = {
@@ -249,7 +254,8 @@ def chat(request: Request, body: ChatRequest):
         }
     except Exception as e:
         logger.error(f"CHAT_ERROR: {e}", exc_info=True)
-        return {"status": "error", "reply": f"Graph Execution Error: {str(e)}"}
+        # Don't leak internal exception text to the client (Finding 5).
+        return {"status": "error", "reply": "An internal error occurred while processing your request."}
 
 # ── GET /chat/stream/{session_id} ─────────────────────────────────────────────
 @app.get("/chat/stream/{session_id}")
@@ -311,15 +317,19 @@ def chat_stream(request: Request, session_id: SessionIdPath, message: MessageQue
 
 # ── POST /session/{session_id}/resume ─────────────────────────────────────────
 @app.post("/session/{session_id}/resume")
-def resume_session(session_id: SessionIdPath, request: ResumeRequest,
+@limiter.limit("10/minute")
+def resume_session(request: Request, session_id: SessionIdPath, body: ResumeRequest,
                    _owner: str = Depends(require_session_owner)):
+    # Finding 5: rate-limited — resume drives the graph (LLM/Serper spend), so it
+    # belongs with the other budget-spending routes. `request: Request` is the
+    # Starlette object slowapi keys on; the validated body is now `body`.
     import logging
     logger = logging.getLogger(__name__)
-    
+
     config = {"configurable": {"thread_id": session_id}}
-    resume_value = {"decision": request.action, "feedback": request.feedback}
-    
-    logger.info(f"RESUME_SESSION: session={session_id} action={request.action}")
+    resume_value = {"decision": body.action, "feedback": body.feedback}
+
+    logger.info(f"RESUME_SESSION: session={session_id} action={body.action}")
 
     try:
         logger.info(f"RESUME_SESSION: Invoking graph with resume command")
@@ -339,7 +349,7 @@ def resume_session(session_id: SessionIdPath, request: ResumeRequest,
 
     except Exception as e:
         logger.error(f"RESUME_SESSION: Error {e}", exc_info=True)
-        return {"status": "error", "reply": str(e)}
+        return {"status": "error", "reply": "An internal error occurred while updating the plan."}
 
 # ── GET /session/{session_id}/state ──────────────────────────────────────────
 @app.get("/session/{session_id}/state")
@@ -401,8 +411,24 @@ def get_state(session_id: SessionIdPath, _owner: str = Depends(require_session_o
         "fetch_weather": _extract_component_data("fetch_weather")
     }
 
-    # 3. קידוד בטוח
-    safe_values = jsonable_encoder(raw_values)
+    # 3. קידוד בטוח — explicit allow-list (Finding 4: state over-exposure).
+    # Previously this dumped the ENTIRE state dict, leaking internal/security
+    # fields (vetted_field_hashes, circuit_breaker_tripped, hitl_feedback,
+    # pending_trip_context, planning_query, …). We now serialize ONLY the fields
+    # the React UI actually consumes; anything new added to AgentState stays
+    # hidden by default (fail-closed) instead of auto-leaking.
+    _PUBLIC_STATE_FIELDS = (
+        "messages", "cache_status", "cache_ttl", "cache_matched_query",
+        "cache_answer", "planner_task_results", "planner_structured_results",
+        "final_plan", "critique_result", "awaiting_hitl_decision",
+        "awaiting_user_clarification", "planner_status", "trip_context",
+        "over_budget", "web_enrichment",
+    )
+    safe_values = {
+        k: jsonable_encoder(raw_values[k])
+        for k in _PUBLIC_STATE_FIELDS
+        if k in raw_values
+    }
 
     # 4. ביקורת (Critic)
     critique = safe_values.get("critique_result", {})
@@ -422,8 +448,14 @@ def get_state(session_id: SessionIdPath, _owner: str = Depends(require_session_o
 # ── DEBUG: POST /session/{session_id}/debug-chat ────────────────────────────
 @app.post("/session/{session_id}/debug-chat")
 @limiter.limit("10/minute")
-def debug_chat(request: Request, session_id: SessionIdPath, body: ChatRequest):
-    """Debug endpoint: send message, get detailed state info about cache/hitl flow"""
+def debug_chat(request: Request, session_id: SessionIdPath, body: ChatRequest,
+               _owner: str = Depends(require_session_owner)):
+    """Debug endpoint: send message, get detailed state info about cache/hitl flow.
+
+    Vector 3: require_session_owner closes the IDOR — the caller can only inspect
+    a session they own, so the internal flow details returned here are no longer
+    cross-tenant disclosure.
+    """
     config = {"configurable": {"thread_id": session_id}}
     input_state = {"messages": [("user", body.message)]}
 
@@ -458,7 +490,7 @@ def debug_chat(request: Request, session_id: SessionIdPath, body: ChatRequest):
         }
     except Exception as e:
         logger.error(f"DEBUG_CHAT: Error {e}", exc_info=True)
-        return {"status": "error", "reply": str(e)}
+        return {"status": "error", "reply": "An internal error occurred."}
 
 # ── GET /sessions — scoped to the authenticated user (Vector 3) ──────────────
 @app.get("/sessions")
@@ -506,11 +538,28 @@ def clear_all_sessions(user_sub: str = Depends(current_user)):
 _LOG_FILE = Path(__file__).parent.parent.parent / "logs" / "travel_agent.log"
 
 @app.get("/logs/stream")
-def stream_logs():
+def stream_logs(user_sub: str = Depends(current_user)):
     """
     Server-Sent Events endpoint that tails travel_agent.log in real time.
     Each event is a JSON object: { level, name, message, time }
+
+    Vector 3 hardening: authentication is now REQUIRED (was anonymous), and the
+    stream is scoped to the caller's own sessions. `travel_agent.log` is a single
+    process-wide file written by every module (chat handlers, CyberAgent, api_auth
+    security events, …); streaming it raw leaked other users' message snippets,
+    session ids, and security telemetry to any anonymous client. We now emit only
+    lines that reference one of the caller's owned session ids — cross-tenant log
+    content can no longer cross the boundary.
     """
+    owned = set(list_owned_sessions(user_sub))
+
+    def _visible(line: str) -> bool:
+        # Session ids are long random tokens, so substring matching is precise.
+        # A line is shown only when it references a session the caller owns; all
+        # other lines (other users' sessions, or untagged global lines that could
+        # still carry foreign data) are withheld.
+        return any(sid in line for sid in owned)
+
     def _tail():
         _LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
         _LOG_FILE.touch(exist_ok=True)
@@ -520,7 +569,7 @@ def stream_logs():
             lines = f.readlines()
             for line in lines[-50:]:
                 parsed = _parse_log_line(line)
-                if parsed:
+                if parsed and _visible(line):
                     yield f"data: {json.dumps(parsed)}\n\n"
 
             # Then tail for new lines
@@ -528,7 +577,7 @@ def stream_logs():
                 line = f.readline()
                 if line:
                     parsed = _parse_log_line(line)
-                    if parsed:
+                    if parsed and _visible(line):
                         yield f"data: {json.dumps(parsed)}\n\n"
                 else:
                     yield ": keep-alive\n\n"
