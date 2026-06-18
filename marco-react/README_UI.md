@@ -2,7 +2,7 @@
 
 > React 19 + Vite single-page app for the Marco AI Travel Planner.
 > Talks to the FastAPI backend (`src/api/main.py`) over REST + **Server-Sent Events**.
-> Companion to the backend docs: [README.md](../README.md) · [CLAUDE.md](../CLAUDE.md) · [GRAPHS.md](../GRAPHS.md) · [SECURITY.md](../SECURITY.md)
+> Companion to the backend docs: [README.md](../README.md) · [CLAUDE.md](../.claude/CLAUDE.md) · [GRAPHS.md](../GRAPHS.md) · [SECURITY.md](../SECURITY.md)
 
 ---
 

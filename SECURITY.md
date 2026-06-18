@@ -1,7 +1,7 @@
 # Marco — Security Posture & Defense-in-Depth Manual
 
 > Master defense documentation for the Marco AI Travel Planner.
-> Companion to [CLAUDE.md](CLAUDE.md) (invariants), [GRAPHS.md](GRAPHS.md) (topology), and [SubG.md](SubG.md) (sub-graphs).
+> Companion to [.claude/CLAUDE.md](.claude/CLAUDE.md) (invariants), [GRAPHS.md](GRAPHS.md) (topology), and [SubG.md](SubG.md) (sub-graphs).
 > Threat model: **OWASP Top 10 for LLM Applications (2025)** + **OWASP Agentic AI Threats (2026, AAI0xx)**.
 
 ---
@@ -11,14 +11,14 @@
 Marco is a multi-agent LangGraph system that consumes untrusted natural-language input **and** untrusted live web content, then writes to long-term memory and burns LLM/API budget autonomously. Each of those is an attack surface. Our philosophy is **defense-in-depth with a fast, deterministic security core**:
 
 1. **No LLM on the hot security path.** Every inline guard — input validation, injection scrubbing, egress control, memory sanitization, the circuit-breaker predicate — is **pure regex / arithmetic**. External AI security APIs (Lakera Guard v2, Google Safe Browsing) are *optional* and *fail-safe*: a slow or absent API never stalls or crashes the planner; a compiled-regex fallback always runs. This keeps the boundary fast and available (mitigates LLM10 self-inflicted DoS).
-2. **Concentric rings, not a single wall.** A payload must survive: input validation → outbound vetting → *in-loop* tool hardening → the 6-step perimeter → context isolation → memory sanitization. Defeating one ring still leaves the others.
+2. **Concentric rings, not a single wall.** A payload must survive: input validation → outbound vetting → the 6-step perimeter → context isolation → memory sanitization. On the **planning path** the four Tier 2 web agents are deterministic direct-call agents, so the perimeter (Steps 1-6) is their security ring; the extra *in-loop* tool-hardening ring (`secure_tool`, `<<UNTRUSTED_DATA>>`, canary) guards the one remaining LLM ReAct loop, the **`researcher`** (non-planning path). Defeating one ring still leaves the others.
 3. **Strict architectural boundaries.** The **Dual Supervisor** split means the `DBSupervisor` (Tier 1, read-only SQLite) has **zero** exposure to web threats — it owns no `CyberAgent`, no web tools, no `UNTRUSTED_DATA` guard, and operates entirely *inside* the `WebSupervisor` Zero-Trust perimeter.
 4. **Observable by construction.** Every neutralized threat increments a counter in the **Security Scorecard**, printed as a `rich` table at session exit — turning silent defenses into auditable evidence.
 
 | Threat (OWASP) | Primary control(s) | Where |
 |---|---|---|
 | LLM01 Prompt Injection (direct) | 3-stage validator, Lakera v2 / regex | `validator.py`, `cyber_agent.py` |
-| LLM01 Prompt Injection (indirect) | `secure_tool` output scrub, perimeter Step 6, Context Isolation | `_secure_tools.py`, `web_supervisor.py` |
+| LLM01 Prompt Injection (indirect) | Planning path: perimeter Step 6 scrub + Context Isolation quarantine. Researcher: `secure_tool` output scrub | `web_supervisor.py`, `_secure_tools.py` |
 | LLM02 / SSRF | User-input URL/IP/domain hard-block | `validator.py` |
 | LLM05 Improper Output Handling | Output quarantine, `output_sanitizer` | `web_supervisor.py`, `output_sanitizer.py` |
 | LLM06 Excessive Agency | Arg allow-list, per-tool egress policy | `_secure_tools.py` |
@@ -53,7 +53,7 @@ A code/regex-based gatekeeper, **owned by `WebSupervisor`** on the planning path
 
 ## 3. In-Loop Hardening — `secure_tool` (`_secure_tools.py`)
 
-The 6-step perimeter inspects the *merged output*. But each Tier 2 agent (and the researcher) is itself a ReAct loop that consumes untrusted web content **before** the perimeter runs. `secure_tool` pushes the boundary *inside* the loop. It is a transparent drop-in: it preserves `name`, `description`, and `args_schema` (invariant #26), so `create_react_agent(tools=...)` and the researcher's tool binding work unchanged.
+The 6-step perimeter inspects the *merged output*. The four Tier 2 web agents are **deterministic direct-call** agents — their tool args come from `TripContext`, not from an LLM reading untrusted text — so they have no in-loop covert channel and are secured by the perimeter alone (they neither import nor use `secure_tool`). `secure_tool` matters only where an LLM chooses tool arguments from untrusted content: the **`researcher`** (the system's one remaining ReAct loop, on the non-planning path). For it, `secure_tool` pushes the boundary *inside* the loop. It is a transparent drop-in: it preserves `name`, `description`, and `args_schema` (invariant #26), so the researcher's `model.bind_tools(...)` binding works unchanged.
 
 On every tool invocation:
 
@@ -64,7 +64,9 @@ On every tool invocation:
 3. **Output injection-scrub** (`scrub_inbound_text`) runs **before** the result re-enters the LLM context.
 4. **`<<UNTRUSTED_DATA>>` delimiters** wrap free-text (Tavily) outputs; JSON-producing tools (geocode/currency/metadata) are deliberately **excluded** so downstream parsers keep working.
 
-`UNTRUSTED_DATA_GUARD` is appended to each agent's system prompt to reinforce the instruction/data boundary the wrapper enforces mechanically. **No LLM, no network — pure regex.**
+`UNTRUSTED_DATA_GUARD` is appended to the **researcher's** system prompt to reinforce the instruction/data boundary the wrapper enforces mechanically (the Tier 2 web agents have no system prompt). **No LLM, no network — pure regex.**
+
+> **⚠️ Perimeter is the only ring for the planning path.** Because the Tier 2 web agents have no in-loop hardening, their entire indirect-injection / egress / output-quarantine defence lives inside `WebSupervisor.dispatch()`. Static analysis cannot prove that perimeter intact, so it must be reviewed by hand on every change — use **[WEBSUPERVISOR_AUDIT_CHECKLIST.md](WEBSUPERVISOR_AUDIT_CHECKLIST.md)** before merging any PR that touches `web_supervisor.py`, `cyber_agent.py`, `_secure_tools.py`, or any `sub_agents/web_agents/*.py`.
 
 ---
 
@@ -77,7 +79,7 @@ Redact-in-place (replacing only the matched span with `[redacted]`) leaves the *
 - The in-loop path (`_finalize_output`) intentionally keeps **redact-in-place** (dropping a tool result mid-ReAct-loop would blind the agent; the delimiters + guard already neutralize it there). Quarantine is a **perimeter** control on agent *output*.
 - An optional **semantic scan** (Step 6b, `INBOUND_SEMANTIC_SCAN`) scores the free-form research keys against the `vector_guard` corpus to catch paraphrased injection the regex misses, replacing flagged results with a safe notice.
 
-The **canary** mechanism is complementary: every Tier 2 agent and the researcher inject a fresh token into their prompt; if it surfaces in output, the whole output is dropped (System Prompt Leakage, LLM07). → `scorecard.prompt_leaks_prevented`.
+The **canary** mechanism is complementary: the **researcher** injects a fresh token into its prompt; if it surfaces in output, the whole output is dropped (System Prompt Leakage, LLM07). → `scorecard.prompt_leaks_prevented`. (The Tier 2 web agents have no system prompt to leak, so canary does not apply to them.)
 
 ---
 
@@ -98,7 +100,7 @@ The preferences agent is on the **non-planning path** and owns its **own** `Cybe
 
 Autonomous agents can hallucinate loops that burn tokens/budget without converging. Marco bounds consumption at three levels:
 
-1. **Per-agent recursion limits** — each Tier 2 ReAct agent caps its own iterations (`recursion_limit`).
+1. **Per-agent bounds** — each Tier 2 direct-call web agent is capped by a wall-clock timeout (`WEB_AGENT_TIMEOUT_SECONDS`, default 22 s; on timeout the agent is skipped and the plan proceeds on DB/static data). The researcher's ReAct loop is bounded by a hard wave cap (`_MAX_RESEARCH_WAVES`).
 2. **Critic/HITL caps** — `max_critic_attempts`, `max_hitl_edit_attempts`.
 3. **The circuit breaker (Task 1.9)** — a hard backstop across dispatch rounds:
    - `consumption_budget_exceeded(iteration_count)` is the single threshold predicate (`settings.max_agent_iterations`, default 5), shared by the supervisor and the planner.

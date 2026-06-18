@@ -27,14 +27,12 @@ graph TD
         E_AGT["ExperienceAgent\nfetch_activities · fetch_restaurants\nfetch_weather · events_finder\nlocal_transport_guide · airport_transfer_info"]:::tier1Node
     end
 
-    subgraph TIER2 ["Tier 2 · Hierarchical Web Agents  (asyncio.gather · tools secure_tool-wrapped)"]
-        TW_AGT["TransportWebAgent\ngeocode_location · transport_live_research\nOpenCage geocoding · Tavily transport search"]:::tier2Node
-        SW_AGT["StayWebAgent\nstay_live_research\nTavily reviews search"]:::tier2Node
-        EW_AGT["ExperienceWebAgent\nfetch_live_events · fetch_breweries\nexperience_web_research\nTicketmaster API · Open Brewery DB"]:::tier2Node
+    subgraph TIER2 ["Tier 2 · Hierarchical Web Agents  (asyncio.gather · deterministic direct-call · no LLM/ReAct loop)"]
+        TW_AGT["TransportWebAgent\ngeocode_location · transport_live_research\nOpenCage geocoding · Tavily transport search\ndirect async calls — no LLM loop"]:::tier2Node
+        SW_AGT["StayWebAgent\nstay_live_research\nTavily reviews search\ndirect async calls — no LLM loop"]:::tier2Node
+        EW_AGT["ExperienceWebAgent\nfetch_live_events · fetch_breweries\nexperience_web_research\nTicketmaster API · Open Brewery DB\ndirect async calls — no LLM loop"]:::tier2Node
         MW_AGT["ManagerWebAgent\nlive_currency_conversion · fetch_country_metadata\nweb_research_tavily\ndirect async calls — no LLM loop"]:::tier2Node
     end
-
-    SECTOOL["secure_tool wrapper (in-loop, ASI02/LLM01)\narg allow-list (Tavily query ≤300) · output scrub\n<<UNTRUSTED_DATA>> delimiters · canary leak check"]:::secStep
 
     MERGE["Merge raw_results\ncombined Dict[str, str] from both tiers + existing_results\n(failed agents do not block others; failing tier does not block the other)"]:::mergeNode
 
@@ -54,9 +52,10 @@ graph TD
     STEP2 -- "Step 3: asyncio.gather" --> DBS & WD
     DBS --> TIER1
     WD --> TIER2
-    TIER2 -. "every tool call" .-> SECTOOL
     TIER1 & TIER2 -- "new results" --> MERGE
     MERGE --> STEP4 --> STEP5 --> STEP6 --> STEP6B --> MP_OUT
+
+> **Tier 2 security is perimeter-based.** The four Tier 2 web agents are **deterministic direct-call** agents — their tool args derive from `TripContext`, not from an LLM reading untrusted text — so there is no in-loop covert channel and no `secure_tool` wrapping on this path. Their entire injection defence is the `WebSupervisor` 6-step Zero-Trust pipeline shown above (Steps 1-2 vet inputs; Steps 4-6 scrub/quarantine the merged output). The in-loop `secure_tool` / `<<UNTRUSTED_DATA>>` / canary controls apply **only** to the `researcher` (the one remaining LLM ReAct loop) — see the next sub-graph.
 
 ---
 
