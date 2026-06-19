@@ -400,6 +400,20 @@ async def _run_master_planner_async(state: AgentState) -> dict:
         updates["force_replan"] = False
         updates["hitl_feedback"] = ""
         updates["hitl_decision"] = ""
+        # Over-budget is a hard quality failure — overwrite any STALE critique so the
+        # UI score reflects reality (0/10), not a previously-successful plan (issue #5).
+        updates["critique_result"] = {
+            "passed": False,
+            "score": 0,
+            "reason": "No plan within budget — the cheapest options already exceed your budget.",
+            "issues": ["Estimated minimum trip cost exceeds your stated budget."],
+            "suggestions": [
+                "Increase your budget, shorten the trip, or choose a closer destination.",
+            ],
+            "completeness": {},
+            "budget": {"budget": merged_context.total_budget, "within_budget": False},
+            "time_conflicts": [],
+        }
         return updates
 
     async with atimed("planner.generate_final_plan"):

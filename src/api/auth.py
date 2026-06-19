@@ -65,8 +65,18 @@ def _conn() -> sqlite3.Connection:
     return conn
 
 
-def _verify_google_credential(credential: str) -> str:
-    """Verify a Google ID token and return its `sub`. Raises 401 on failure."""
+def _admin_emails() -> set:
+    """Lower-cased set of admin emails from settings.admin_emails (comma-separated)."""
+    return {
+        e.strip().lower()
+        for e in (settings.admin_emails or "").split(",")
+        if e.strip()
+    }
+
+
+def _verify_google_credential(credential: str) -> dict:
+    """Verify a Google ID token and return its claims (incl. `sub`, `email`).
+    Raises 401 on failure."""
     try:
         from google.oauth2 import id_token
         from google.auth.transport import requests as g_requests
@@ -74,7 +84,7 @@ def _verify_google_credential(credential: str) -> str:
         info = id_token.verify_oauth2_token(
             credential, g_requests.Request(), _GOOGLE_CLIENT_ID
         )
-        return str(info["sub"])
+        return info
     except Exception as exc:  # invalid / expired / wrong-audience token
         logger.warning("api_auth.google_verify_failed error=%s", exc)
         raise HTTPException(status_code=401, detail="Invalid Google credential")
@@ -88,8 +98,12 @@ def issue_session_cookie(
     Returns the resolved `sub`. Raises 400 if neither a credential nor guest=true
     was supplied.
     """
+    is_admin = False
     if credential:
-        sub = _verify_google_credential(credential)
+        info = _verify_google_credential(credential)
+        sub = str(info["sub"])
+        email = str(info.get("email") or "").lower()
+        is_admin = bool(email) and email in _admin_emails()
     elif guest:
         sub = f"guest_{uuid.uuid4().hex}"
     else:
@@ -97,7 +111,12 @@ def issue_session_cookie(
             status_code=400, detail="Provide a Google `credential` or set `guest=true`."
         )
 
-    token = _signer().dumps({"sub": sub})
+    # The admin flag is stamped into the SIGNED cookie at login (verified server-side),
+    # so it cannot be forged client-side (issue #1).
+    payload = {"sub": sub}
+    if is_admin:
+        payload["adm"] = True
+    token = _signer().dumps(payload)
     response.set_cookie(
         key=_COOKIE_NAME,
         value=token,
@@ -173,6 +192,25 @@ def require_session_owner(
     """FastAPI dependency: enforce that `user_sub` owns `session_id` (from the
     route's path parameter). Thin wrapper over `assert_session_owner`."""
     return assert_session_owner(session_id, user_sub)
+
+
+def require_admin(request: Request) -> str:
+    """FastAPI dependency: allow only an admin caller (issue #1 — log access).
+
+    Admin is the signed `adm` claim stamped at Google sign-in for a configured
+    admin email. Guests and ordinary users are rejected with 403. Returns the sub.
+    """
+    raw = request.cookies.get(_COOKIE_NAME)
+    if not raw:
+        raise HTTPException(status_code=401, detail="Authentication required")
+    try:
+        data = _signer().loads(raw)
+    except BadSignature:
+        raise HTTPException(status_code=401, detail="Invalid session")
+    if not data.get("adm"):
+        logger.warning("api_auth.admin_denied sub=%s", str(data.get("sub", ""))[:12])
+        raise HTTPException(status_code=403, detail="Admin access required")
+    return str(data["sub"])
 
 
 def list_owned_sessions(user_sub: str) -> List[str]:

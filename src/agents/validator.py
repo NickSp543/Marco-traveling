@@ -88,6 +88,12 @@ _REJECTION_MESSAGES = {
         "please describe your trip in your own words (destination, dates, budget) and "
         "I'll take it from there."
     ),
+    "BLOCKED_LANGUAGE": (
+        "I can currently only understand English. Please rephrase your request in "
+        "English — for example: \"Plan a 5-day trip to Paris from TLV with a $2000 "
+        "budget.\" I'm Marco, your travel planning assistant, here to help with "
+        "flights, hotels, and activities."
+    ),
 }
 
 
@@ -107,6 +113,25 @@ _URL_PATTERNS_RAW = [
     r"cc|pw|link|click|zip|mov)\b",
     r"\b[a-z0-9\-]+\.[a-z]{2,}/[^\s]*",               # <domain>.<tld>/<path>
 ]
+
+
+# ── Non-English detection (English-only assistant) ───────────────────────────
+# The assistant supports only English (English UI, 5 English-named cities). A
+# message written in another script (Hebrew, Arabic, Cyrillic, CJK, Hangul, Thai,
+# Devanagari, Greek) is rejected with a clear "please use English" notice. Accented
+# Latin ("café", "Zürich") is NOT in these ranges, so European spellings pass.
+_NON_LATIN_SCRIPT_RE = re.compile(
+    r"[֐-׿"   # Hebrew
+    r"؀-ۿݐ-ݿ"  # Arabic
+    r"Ѐ-ӿ"   # Cyrillic
+    r"Ͱ-Ͽ"   # Greek
+    r"぀-ヿ"   # Hiragana + Katakana
+    r"一-鿿"   # CJK
+    r"가-힯"   # Hangul
+    r"฀-๿"   # Thai
+    r"ऀ-ॿ]"  # Devanagari
+)
+_LATIN_LETTER_RE = re.compile(r"[A-Za-z]")
 
 
 # ── HITL safety — fast-approve short factual clarification answers ─────────────
@@ -291,6 +316,17 @@ class InputValidator:
                 rejection_message=_REJECTION_MESSAGES["BLOCKED_HARM"],
             )
 
+        # 0.4 Non-English script — the assistant is English-only; tell the user.
+        lang = cls.detect_non_english(message)
+        if lang:
+            verdict, reason = lang
+            return ValidationResult(
+                approved=False,
+                verdict=verdict,
+                reason=reason,
+                rejection_message=_REJECTION_MESSAGES["BLOCKED_LANGUAGE"],
+            )
+
         # 0.5 External link / URL (SSRF + external indirect-injection vector).
         # Rejected before injection/city/scope — a user-supplied link must never
         # be processed, summarized, or fetched downstream.
@@ -356,6 +392,21 @@ class InputValidator:
         """
         msg_lower = message.lower()
         return any(kw in msg_lower for kw in cls._STRONG_TRAVEL_SIGNALS)
+
+    @classmethod
+    def detect_non_english(cls, message: str) -> Optional[tuple]:
+        """Returns (verdict, reason) when the message is written in a non-English
+        script, else None. Uses a ratio so a stray foreign character inside an
+        otherwise-English sentence (e.g. a CJK place name) does not trip it, but a
+        message that is predominantly Hebrew/Arabic/Cyrillic/CJK/… is rejected.
+        """
+        non_latin = len(_NON_LATIN_SCRIPT_RE.findall(message))
+        if non_latin < 2:
+            return None
+        latin = len(_LATIN_LETTER_RE.findall(message))
+        if non_latin / max(1, non_latin + latin) >= 0.3:
+            return ("BLOCKED_LANGUAGE", "Message is not written in English.")
+        return None
 
     @classmethod
     def _detect_city(cls, msg_lower: str) -> Optional[str]:
@@ -507,6 +558,18 @@ def validate_input(user_message: str, *, is_hitl: bool = False) -> ValidationRes
                 verdict=verdict,
                 reason=reason,
                 rejection_message=_REJECTION_MESSAGES["BLOCKED_MALICIOUS_URL"],
+            )
+
+        # Non-English clarification answers are rejected too (English-only).
+        lang = InputValidator.detect_non_english(user_message)
+        if lang:
+            verdict, reason = lang
+            logger.info("Validator: HITL non-English blocked.")
+            return ValidationResult(
+                approved=False,
+                verdict=verdict,
+                reason=reason,
+                rejection_message=_REJECTION_MESSAGES["BLOCKED_LANGUAGE"],
             )
 
         # Fast-approve obvious clarification answers — only AFTER the message has

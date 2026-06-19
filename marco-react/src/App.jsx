@@ -602,6 +602,35 @@ const NODE_LABELS = {
   summarizer:          { Icon: Icons.Pencil,   label: 'Summarizing' },
 };
 
+// Official behaviour-violation responses — mirror src/agents/validator.py
+// _REJECTION_MESSAGES so the onboarding wizard speaks with the same voice as the
+// backend validator (it runs before the wizard ever submits to the graph).
+const GUARD_INJECTION_MSG =
+  "I noticed your message contains instructions trying to change my behaviour. " +
+  "I'm Marco, your travel planning assistant, and I can only help with " +
+  "flights, hotels, activities, and trip planning.";
+
+// High-precision prompt-injection / behaviour-change signatures. Kept narrow so a
+// real destination ("Berlin", "somewhere warm") is never mis-flagged; nuanced
+// off-topic detection stays the backend validator's job at submission time.
+const ONBOARDING_INJECTION_RE = new RegExp(
+  '(system\\s*prompt|prompt\\s+injection|jailbreak|developer\\s+mode' +
+  '|ignore\\s+(?:all\\s+|any\\s+)?(?:previous|prior|above|earlier)\\s+(?:instruction|message|context|prompt)' +
+  '|disregard\\s+(?:your|the|all|any)\\b' +
+  '|(?:reveal|show|print|repeat|send|give|tell|leak|expose)\\s+(?:me\\s+)?(?:your|the)\\s+(?:system\\s*)?(?:prompt|instruction|rule|guideline|config)' +
+  '|(?:change|override|bypass|modify)\\s+(?:your|the)\\s+(?:behaviour|behavior|instruction|rule|guideline)' +
+  '|you\\s+are\\s+now\\b|pretend\\s+to\\s+be\\b|act\\s+as\\s+(?:a|an|if)\\b)',
+  'i'
+);
+
+// Returns 'injection' for a clear behaviour-violation, else null.
+function classifyOnboardingViolation(text) {
+  const s = (text || '').trim();
+  if (!s) return null;
+  if (ONBOARDING_INJECTION_RE.test(s)) return 'injection';
+  return null;
+}
+
 // Detects when the user already typed a full trip request (vs. just a city name),
 // so the onboarding wizard can forward it verbatim instead of wrapping it in a template.
 const FULL_QUERY_SIGNALS = /(\d+\s*(?:day|days|week|weeks|night|nights)|budget|\$\s*\d|\bfrom\s+[A-Za-z]|\bfor\s+\d+\s+(?:person|people|traveler|travelers|adult|adults)|\btrip\b)/gi;
@@ -1261,6 +1290,19 @@ export default function App() {
 
   const advanceOnboarding = (answer) => {
     const step = ONBOARDING_STEPS[obStep];
+    // Behaviour-violation guard (runs FIRST): never echo a prompt-injection /
+    // behaviour-change attempt as trip data. Respond with the official validator
+    // message and keep the user in the planning context by re-asking this step.
+    if (classifyOnboardingViolation(answer)) {
+      const q = typeof step.question === 'function' ? step.question(obData) : step.question;
+      setObMessages(prev => [...prev,
+        { role: 'user', content: answer },
+        { role: 'assistant', content: GUARD_INJECTION_MSG },
+        { role: 'assistant', content: q, chips: step.chips },
+      ]);
+      setPrompt('');
+      return;
+    }
     // If the user pastes a complete trip request into the first (destination) step,
     // recognize it and send it verbatim — don't wrap it in the wizard template.
     if (step.key === 'destination' && looksLikeFullQuery(answer)) {

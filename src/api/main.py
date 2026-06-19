@@ -27,7 +27,7 @@ from src.api.validation import (
 )
 from src.api.auth import (
     current_user, require_session_owner, assert_session_owner, issue_session_cookie,
-    list_owned_sessions, delete_owned_session,
+    list_owned_sessions, delete_owned_session, require_admin,
 )
 from src.utils.timing import set_request, record
 import time as _time
@@ -550,28 +550,18 @@ def clear_all_sessions(user_sub: str = Depends(current_user)):
 _LOG_FILE = Path(__file__).parent.parent.parent / "logs" / "travel_agent.log"
 
 @app.get("/logs/stream")
-def stream_logs(user_sub: str = Depends(current_user)):
+def stream_logs(_admin: str = Depends(require_admin)):
     """
     Server-Sent Events endpoint that tails travel_agent.log in real time.
     Each event is a JSON object: { level, name, message, time }
 
-    Vector 3 hardening: authentication is now REQUIRED (was anonymous), and the
-    stream is scoped to the caller's own sessions. `travel_agent.log` is a single
+    Issue #1: the log file is ADMIN-ONLY. `travel_agent.log` is a single
     process-wide file written by every module (chat handlers, CyberAgent, api_auth
-    security events, …); streaming it raw leaked other users' message snippets,
-    session ids, and security telemetry to any anonymous client. We now emit only
-    lines that reference one of the caller's owned session ids — cross-tenant log
-    content can no longer cross the boundary.
+    security events, …), so it carries every user's message snippets, session ids,
+    and security telemetry. Access is now gated by `require_admin` (the signed `adm`
+    claim stamped at Google sign-in for a configured admin account) — guests and
+    ordinary users get 403. The authorized admin sees the full operational stream.
     """
-    owned = set(list_owned_sessions(user_sub))
-
-    def _visible(line: str) -> bool:
-        # Session ids are long random tokens, so substring matching is precise.
-        # A line is shown only when it references a session the caller owns; all
-        # other lines (other users' sessions, or untagged global lines that could
-        # still carry foreign data) are withheld.
-        return any(sid in line for sid in owned)
-
     def _tail():
         _LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
         _LOG_FILE.touch(exist_ok=True)
@@ -581,7 +571,7 @@ def stream_logs(user_sub: str = Depends(current_user)):
             lines = f.readlines()
             for line in lines[-50:]:
                 parsed = _parse_log_line(line)
-                if parsed and _visible(line):
+                if parsed:
                     yield f"data: {json.dumps(parsed)}\n\n"
 
             # Then tail for new lines
@@ -589,7 +579,7 @@ def stream_logs(user_sub: str = Depends(current_user)):
                 line = f.readline()
                 if line:
                     parsed = _parse_log_line(line)
-                    if parsed and _visible(line):
+                    if parsed:
                         yield f"data: {json.dumps(parsed)}\n\n"
                 else:
                     yield ": keep-alive\n\n"

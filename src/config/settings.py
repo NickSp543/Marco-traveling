@@ -129,6 +129,12 @@ class Settings(BaseSettings):
     cookie_secure: bool = False
     cookie_max_age_seconds: int = 60 * 60 * 24 * 7  # 7 days
 
+    # Admin allow-list (issue #1 — log access). Comma-separated Google account emails
+    # that are granted admin (currently: server log stream access). Verified
+    # server-side at Google sign-in and stamped into the signed cookie. A guest (no
+    # Google credential) can NEVER be admin. Empty ⇒ no one is admin (logs locked).
+    admin_emails: str = ""
+
     # ── DB paths (resolved at import time) ───────────────────────────────────
     cache_dir: Path = Path.home() / ".cache" / "travel-agent"
 
