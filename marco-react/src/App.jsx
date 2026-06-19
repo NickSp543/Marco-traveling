@@ -1740,44 +1740,52 @@ export default function App() {
     prevLoadingRef.current = nodeState.isLoading;
   }, [nodeState.isLoading, agentState.final_plan, hitlPending, hasStartedChat]);
 
-  const advanceOnboarding = async (answer) => {
+  // `trusted` = the answer came from a preset chip/button (a value WE control),
+  // not free-typed text. Trusted values skip client + /api/validate validation
+  // (they can't carry an injection, and the always-LLM /api/validate call is
+  // expensive). Typed answers (trusted=false) still run the full validation.
+  // Either way the FINAL assembled query goes through executeChat → the backend
+  // graph `validator` node, so nothing reaches the planner unvalidated.
+  const advanceOnboarding = async (answer, { trusted = false } = {}) => {
     const step = ONBOARDING_STEPS[obStep];
-    // Stage 1 — fast frontend guard (no network).
-    const frontendBlock = guardMessage(answer);
-    if (frontendBlock) {
-      const q = typeof step.question === 'function' ? step.question(obData) : step.question;
-      setObMessages(prev => [...prev,
-        { role: 'user', content: answer },
-        { role: 'assistant', content: frontendBlock },
-        { role: 'assistant', content: q, chips: step.chips },
-      ]);
-      setPrompt('');
-      return;
-    }
-    // Stage 2 — backend validator (full pipeline: regex → vector → Groq LLM).
-    // Runs async; if the server is unreachable we fail open and let the graph
-    // validate at submission time.
-    try {
-      const vRes = await fetch(`${BASE_URL}/api/validate`, {
-        method: 'POST',
-        credentials: 'include',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text: answer }),
-      });
-      if (vRes.ok) {
-        const vData = await vRes.json();
-        if (!vData.approved) {
-          const q = typeof step.question === 'function' ? step.question(obData) : step.question;
-          setObMessages(prev => [...prev,
-            { role: 'user', content: answer },
-            { role: 'assistant', content: vData.rejection_message || GUARD_INJECTION_MSG },
-            { role: 'assistant', content: q, chips: step.chips },
-          ]);
-          setPrompt('');
-          return;
-        }
+    if (!trusted) {
+      // Stage 1 — fast frontend guard (no network).
+      const frontendBlock = guardMessage(answer);
+      if (frontendBlock) {
+        const q = typeof step.question === 'function' ? step.question(obData) : step.question;
+        setObMessages(prev => [...prev,
+          { role: 'user', content: answer },
+          { role: 'assistant', content: frontendBlock },
+          { role: 'assistant', content: q, chips: step.chips },
+        ]);
+        setPrompt('');
+        return;
       }
-    } catch { /* validator unreachable — fail open, graph will re-validate */ }
+      // Stage 2 — backend validator (full pipeline: regex → vector → Groq LLM).
+      // Runs async; if the server is unreachable we fail open and let the graph
+      // validate at submission time.
+      try {
+        const vRes = await fetch(`${BASE_URL}/api/validate`, {
+          method: 'POST',
+          credentials: 'include',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ text: answer }),
+        });
+        if (vRes.ok) {
+          const vData = await vRes.json();
+          if (!vData.approved) {
+            const q = typeof step.question === 'function' ? step.question(obData) : step.question;
+            setObMessages(prev => [...prev,
+              { role: 'user', content: answer },
+              { role: 'assistant', content: vData.rejection_message || GUARD_INJECTION_MSG },
+              { role: 'assistant', content: q, chips: step.chips },
+            ]);
+            setPrompt('');
+            return;
+          }
+        }
+      } catch { /* validator unreachable — fail open, graph will re-validate */ }
+    }
     // If the user pastes a complete trip request into the first (destination) step,
     // recognize it and send it verbatim — don't wrap it in the wizard template.
     if (step.key === 'destination' && looksLikeFullQuery(answer)) {
@@ -1843,7 +1851,8 @@ export default function App() {
     setPrompt('');
   };
 
-  const handleObChip = (chip) => { advanceOnboarding(chip); };
+  // Chip click = a preset value we control → trusted, skips per-answer validation.
+  const handleObChip = (chip) => { advanceOnboarding(chip, { trusted: true }); };
   const handleObSubmit = (e) => {
     if (e) e.preventDefault();
     if (!prompt.trim() || nodeState.isLoading) return;
