@@ -67,6 +67,7 @@ def build_db_section(context: TripContext, db_results: Dict[str, str], has_live_
     parts.append(f"- Origin: {airport} ({origin_city})")
     parts.append(f"- Destination: {context.destination_city or '—'}, {context.destination_country or '—'}")
     parts.append(f"- Duration: {context.duration_days or '—'} days")
+    parts.append(f"- Travelers: {context.num_travelers or 1}")
     if context.travel_month:
         parts.append(f"- Travel month: {context.travel_month.capitalize()}")
     parts.append(f"- Total budget: {budget_str}")

@@ -421,7 +421,7 @@ def _extract_origin_country(text: str) -> Optional[str]:
     ]
 
     for pattern in patterns:
-        match = re.search(pattern, text)
+        match = re.search(pattern, text, re.IGNORECASE)
         if not match:
             continue
 
@@ -535,7 +535,7 @@ def _extract_duration_days(text: str) -> Optional[int]:
     ]
 
     for pattern in patterns:
-        match = re.search(pattern, text)
+        match = re.search(pattern, text, re.IGNORECASE)
         if match:
             value = int(match.group(1))
             if value <= 0:
@@ -603,13 +603,17 @@ def _extract_num_travelers(text: str) -> Optional[int]:
     Extracts number of travelers.
     """
     patterns = [
-        r"\b(\d+)\s*(people|person|traveler|travelers|traveller|travellers|passenger|passengers|of us|pax)\b",
+        r"\b(?:for\s+)?(\d+)\+?\s*(people|person|travelers?|travellers?|passengers?|guests?|adults?|of us|pax)\b",
         r"\bwe\s+are\s+(\d+)\b",
         r"\bfamily\s+of\s+(\d+)\b",
+        r"\bfriends?\s*\((\d+)\+?\)",
+        r"\bcouple\s*\((\d+)\)",
+        r"\bsolo\s*\((\d+)\)",
+        r"\bgroup\s*\((\d+)\+?\)",
     ]
 
     for pattern in patterns:
-        match = re.search(pattern, text)
+        match = re.search(pattern, text, re.IGNORECASE)
         if match:
             return int(match.group(1))
 

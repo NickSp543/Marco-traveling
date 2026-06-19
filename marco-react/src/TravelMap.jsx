@@ -1,131 +1,270 @@
-import { useEffect, useRef, useState, useCallback } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import 'leaflet/dist/leaflet.css';
-import 'leaflet.markercluster/dist/MarkerCluster.css';
-import 'leaflet.markercluster/dist/MarkerCluster.Default.css';
 import { sanitizeText } from './sanitize';
 
-const NOMINATIM = 'https://nominatim.openstreetmap.org/search';
+const NOMINATIM   = 'https://nominatim.openstreetmap.org/search';
+const TILE_LIGHT  = 'https://{s}.basemaps.cartocdn.com/rastertiles/light_all/{z}/{x}/{y}{r}.png';
+const TILE_DARK   = 'https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png';
 
-const PIN = {
-  destination: { color: '#8b5cf6', emoji: '📍', label: 'Destination' },
-  hotel:       { color: '#f59e0b', emoji: '🏨', label: 'Hotel' },
-  activity:    { color: '#10b981', emoji: '🎯', label: 'Attraction' },
-  airport:     { color: '#60a5fa', emoji: '✈️', label: 'Airport' },
+const GEO_CACHE_KEY = 'marco_geo_cache_v1';
+
+function getGeoCache() {
+  try { return JSON.parse(sessionStorage.getItem(GEO_CACHE_KEY) || '{}'); } catch { return {}; }
+}
+function setGeoCache(cache) {
+  try { sessionStorage.setItem(GEO_CACHE_KEY, JSON.stringify(cache)); } catch { /* quota */ }
+}
+
+const TYPE_COLORS = {
+  flight:      '#0d6e87',
+  hotel:       '#a9712f',
+  checkin:     '#a9712f',
+  checkout:    '#a9712f',
+  meal:        '#b04a30',
+  event:       '#7a4fb0',
+  activity:    '#2c7a55',
+  free:        '#2c7a55',
+  destination: '#0d6e87',
+  airport:     '#0d6e87',
 };
-
-const FILTERS = [
-  { key: 'all',      label: 'All' },
-  { key: 'hotel',    label: '🏨 Hotels' },
-  { key: 'activity', label: '🎯 Attractions' },
-  { key: 'airport',  label: '✈️ Airport' },
-];
-
-const TILE_LIGHT = 'https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png';
-const TILE_DARK  = 'https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png';
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
+function asArray(value) {
+  return Array.isArray(value) ? value : [];
+}
+
+const CITY_COORDS = {
+  'new york': { lat: 40.7128, lng: -74.0060 },
+  tokyo: { lat: 35.6762, lng: 139.6503 },
+  paris: { lat: 48.8566, lng: 2.3522 },
+  london: { lat: 51.5074, lng: -0.1278 },
+  barcelona: { lat: 41.3874, lng: 2.1686 },
+};
+
+function makeStopId(dayNum, idx) {
+  return `d${String(dayNum)}_i${idx}`;
+}
+
+function validCoord(lat, lng) {
+  return Number.isFinite(lat) && Number.isFinite(lng) && Math.abs(lat) <= 90 && Math.abs(lng) <= 180;
+}
+
+function coordsFrom(value) {
+  if (!value) return null;
+  if (Array.isArray(value) && value.length >= 2) {
+    const lat = Number(value[0]);
+    const lng = Number(value[1]);
+    return validCoord(lat, lng) ? { lat, lng } : null;
+  }
+  if (typeof value !== 'object') return null;
+
+  const lat = Number(value.lat ?? value.latitude);
+  const lng = Number(value.lng ?? value.lon ?? value.longitude);
+  if (validCoord(lat, lng)) return { lat, lng };
+
+  return coordsFrom(value.coordinates)
+    || coordsFrom(value.geo)
+    || coordsFrom(value.location)
+    || coordsFrom(value.place);
+}
+
+function placeNameFrom(item = {}) {
+  return cleanPlaceName(item.place || item.name || item.title || item.location_name || '');
+}
+
+function fallbackCoord(center, dayNum, idx) {
+  if (!center) return null;
+  const seed = (Number(dayNum) || 1) * 17 + idx * 11;
+  const angle = seed * 0.77;
+  const radius = 0.012 + ((idx % 5) * 0.004);
+  return {
+    lat: center.lat + Math.sin(angle) * radius,
+    lng: center.lng + Math.cos(angle) * radius,
+  };
+}
+
 async function geocode(q) {
+  const cache = getGeoCache();
+  if (cache[q]) return cache[q];
   try {
     const r = await fetch(
       `${NOMINATIM}?q=${encodeURIComponent(q)}&format=json&limit=1&accept-language=en`,
       { headers: { 'User-Agent': 'Marco-Travel-Planner/1.0' } }
     );
     const d = await r.json();
-    if (d?.length) return { lat: parseFloat(d[0].lat), lng: parseFloat(d[0].lon) };
-  } catch {
-    return null;
-  }
+    if (d?.length) {
+      const result = { lat: parseFloat(d[0].lat), lng: parseFloat(d[0].lon) };
+      const updated = { ...getGeoCache(), [q]: result };
+      setGeoCache(updated);
+      return result;
+    }
+  } catch { return null; }
   return null;
 }
 
-function makeIcon(L, type, active = false) {
-  const { color, emoji } = PIN[type];
-  const size = active ? 46 : 36;
-  const glow = active
-    ? `0 0 0 4px ${color}44, 0 4px 16px rgba(0,0,0,0.3)`
-    : '0 3px 10px rgba(0,0,0,0.25)';
-  return L.divIcon({
-    className: '',
-    html: `<div style="width:${size}px;height:${size}px;border-radius:50%;background:${color};display:flex;align-items:center;justify-content:center;font-size:${active ? 22 : 17}px;box-shadow:${glow};border:3px solid #fff;cursor:pointer;transition:all 0.2s;">${emoji}</div>`,
-    iconSize: [size, size],
-    iconAnchor: [size / 2, size / 2],
-    popupAnchor: [0, -(size / 2 + 4)],
-  });
+// Strip verb phrases that confuse Nominatim ("Visit the X" → "X")
+const ACTIVITY_PREFIX_RE = /^(visit|explore|discover|tour\s+of|tour|see\s+the|see|attend|try|check\s+out|head\s+to|go\s+to|walk\s+to|walk\s+through|stroll\s+through|stroll\s+along|hike\s+to|hike|take\s+a|enjoy|experience|browse|shop\s+at|shop\s+in|dine\s+at|eat\s+at|lunch\s+at|dinner\s+at|breakfast\s+at|stop\s+at|stop\s+by|catch\s+a|watch\s+the|watch\s+a)\s+/i;
+
+function cleanPlaceName(title) {
+  return title
+    .replace(/^Check (in|out)\s+[—–-]\s*/i, '')
+    .replace(ACTIVITY_PREFIX_RE, '')
+    .replace(/^the\s+/i, '')
+    .trim();
+}
+
+async function geocodeWithFallback(name, city) {
+  // 1. cleaned name + city
+  const geo = await geocode(`${name}, ${city}`);
+  if (geo) return geo;
+  await sleep(100);
+  // 2. original name without city (broader search)
+  return geocode(name);
+}
+
+function markerHtml(number, color, active) {
+  const s = active ? 34 : 26;
+  const fs = active ? 13 : 11;
+  const glow = active ? `, 0 0 0 5px ${color}44` : '';
+  return `<div style="width:${s}px;height:${s}px;border-radius:50%;background:${color};` +
+    `display:flex;align-items:center;justify-content:center;color:#fff;` +
+    `font:700 ${fs}px system-ui,sans-serif;border:2.5px solid #fff;` +
+    `box-shadow:0 3px 10px rgba(0,0,0,.4)${glow};transition:all 0.15s;">${number}</div>`;
 }
 
 export default function TravelMap({
-  hotels = [], activities = [], coords, destinationCity,
-  originAirport, highlightName, isDark = false, focusNames,
+  itinerary = [],
+  coords, destinationCity, hotels = [], activities = [],
+  panel = 'overview', activeDay = 1,
+  isDark = false,
+  hoverStop = null, selectedStop = null,
+  onHoverStop, onSelectStop,
 }) {
   const containerRef = useRef(null);
   const mapRef       = useRef(null);
   const tileRef      = useRef(null);
-  const markersRef   = useRef({});
-  const clusterRef   = useRef(null);
-  const routeRef     = useRef(null);
+  const layerRef     = useRef(null);
   const isDarkRef    = useRef(isDark);
 
-  const [pins,      setPins]      = useState([]);
-  const [activePin, setActivePin] = useState(null);
-  const [loading,   setLoading]   = useState(true);
-  const [geocoded,  setGeocoded]  = useState(0);
-  const [filter,    setFilter]    = useState('all');
-  const [totalTasks, setTotalTasks] = useState(0);
-
+  const [stops, setStops] = useState([]);
   const [selfCoords, setSelfCoords] = useState(null);
-  const activeCoords = coords || selfCoords;
+  const [geocodingProgress, setGeocodingProgress] = useState({ done: 0, total: 0 });
+  const destinationKey = String(destinationCity || '').trim().toLowerCase();
+  const propCoords = useMemo(() => coordsFrom(coords), [coords]);
+  const itineraryList = useMemo(() => asArray(itinerary), [itinerary]);
+  const hotelList = useMemo(() => asArray(hotels), [hotels]);
+  const activityList = useMemo(() => asArray(activities), [activities]);
+  const activeCoords = propCoords || CITY_COORDS[destinationKey] || selfCoords;
 
   useEffect(() => { isDarkRef.current = isDark; }, [isDark]);
 
-  // Client-side geocode fallback when backend didn't supply coordinates
+  // Geocode destination fallback
   useEffect(() => {
-    if (coords || !destinationCity) return;
+    if (coords || CITY_COORDS[destinationKey] || !destinationCity) return;
     let cancelled = false;
     geocode(destinationCity).then(c => { if (c && !cancelled) setSelfCoords(c); });
     return () => { cancelled = true; };
-  }, [coords, destinationCity]);
+  }, [coords, destinationCity, destinationKey]);
 
-  // ── geocode all places ─────────────────────────────────────────────────────
+  // Build + geocode stops
   useEffect(() => {
     if (!activeCoords) return;
     let cancelled = false;
+
     const run = async () => {
-      setLoading(true);
-      setGeocoded(0);
       const result = [];
-      result.push({ id: 'dest', type: 'destination', lat: activeCoords.lat, lng: activeCoords.lng, name: destinationCity || 'Destination', sub: 'City Centre', order: -1 });
+      const seen = new Set();
+      let order = 1;
 
+      const addStop = (stop) => {
+        if (!validCoord(stop.lat, stop.lng)) return;
+        const key = `${String(stop.name).toLowerCase()}|${Number(stop.lat).toFixed(4)}|${Number(stop.lng).toFixed(4)}`;
+        if (seen.has(key)) return;
+        seen.add(key);
+        result.push({ ...stop, order: order++ });
+      };
+
+      // Collect all geocoding tasks upfront so we can show progress
       const tasks = [];
-      if (originAirport)
-        tasks.push({ kind: 'airport', query: `${originAirport} international airport`, id: 'airport', name: `${originAirport} Airport`, sub: 'Departure Airport', order: 999 });
-      hotels.forEach((h, i) => tasks.push({
-        kind: 'hotel', query: `${h.name}, ${destinationCity}`, id: `h${i}`, name: h.name,
-        sub: [h.stars ? '⭐'.repeat(Math.min(h.stars, 5)) : '', h.price_per_night ? `$${h.price_per_night}/night` : ''].filter(Boolean).join(' · '),
-        order: 500 + i, meta: h,
-      }));
-      activities.forEach((a, i) => tasks.push({
-        kind: 'activity', query: `${a.name}, ${destinationCity}`, id: `a${i}`, name: a.name,
-        sub: [a.category, a.price != null ? (a.price === 0 ? 'Free' : `$${a.price}`) : ''].filter(Boolean).join(' · '),
-        order: i, meta: a,
-      }));
 
-      setTotalTasks(tasks.length);
-      for (const t of tasks) {
-        if (cancelled) break;
-        await sleep(200);
-        const geo = await geocode(t.query);
-        if (!cancelled) setGeocoded(n => n + 1);
-        if (geo && !cancelled)
-          result.push({ id: t.id, type: t.kind, lat: geo.lat, lng: geo.lng, name: t.name, sub: t.sub, order: t.order, meta: t.meta });
+      if (itineraryList.length) {
+        for (let di = 0; di < itineraryList.length; di++) {
+          const day = itineraryList[di];
+          const items = asArray(day.items);
+          for (let ii = 0; ii < items.length; ii++) {
+            const item = items[ii];
+            if (item.type === 'free' || item.type === 'flight') continue;
+            const name = placeNameFrom(item);
+            if (!name || /^free time$/i.test(name)) continue;
+            tasks.push({ kind: 'itinerary', day, item, ii, name });
+          }
+        }
       }
-      if (!cancelled) { setPins(result); setLoading(false); }
+
+      for (let i = 0; i < hotelList.length; i++) {
+        const h = hotelList[i];
+        const name = placeNameFrom(h);
+        if (name) tasks.push({ kind: 'hotel', h, i, name });
+      }
+
+      for (let i = 0; i < activityList.length; i++) {
+        const a = activityList[i];
+        const name = placeNameFrom(a);
+        if (name) tasks.push({ kind: 'activity', a, i, name });
+      }
+
+      setGeocodingProgress({ done: 0, total: tasks.length });
+
+      // Process in parallel batches of 5
+      const BATCH = 5;
+      for (let b = 0; b < tasks.length; b += BATCH) {
+        if (cancelled) return;
+        const batch = tasks.slice(b, b + BATCH);
+        await Promise.all(batch.map(async (task) => {
+          if (cancelled) return;
+          if (task.kind === 'itinerary') {
+            const { day, item, ii, name } = task;
+            const directGeo = coordsFrom(item);
+            const geo = directGeo || await geocodeWithFallback(name, destinationCity) || fallbackCoord(activeCoords, day.day, ii);
+            if (geo && !cancelled) {
+              addStop({
+                stopId: makeStopId(day.day, ii),
+                dayNum: day.day,
+                itemIdx: ii,
+                type: item.type,
+                name,
+                detail: [item.time, item.detail || item.transit].filter(Boolean).join(' · '),
+                lat: geo.lat,
+                lng: geo.lng,
+              });
+            }
+            if (!directGeo) await sleep(60);
+          } else if (task.kind === 'hotel') {
+            const { h, i, name } = task;
+            const directGeo = coordsFrom(h);
+            const geo = directGeo || await geocode(`${name}, ${destinationCity}`) || fallbackCoord(activeCoords, 1, i);
+            if (geo && !cancelled) addStop({ stopId: `hotel_${i}`, dayNum: 1, itemIdx: i, type: 'hotel', name, detail: h.area || h.address || '', lat: geo.lat, lng: geo.lng });
+            if (!directGeo) await sleep(60);
+          } else if (task.kind === 'activity') {
+            const { a, i, name } = task;
+            const directGeo = coordsFrom(a);
+            const geo = directGeo || await geocode(`${name}, ${destinationCity}`) || fallbackCoord(activeCoords, 1, i + hotelList.length);
+            if (geo && !cancelled) addStop({ stopId: `act_${i}`, dayNum: 1, itemIdx: i + hotelList.length, type: a.type || 'activity', name, detail: a.category || a.detail || '', lat: geo.lat, lng: geo.lng });
+            if (!directGeo) await sleep(60);
+          }
+        }));
+        if (!cancelled) setGeocodingProgress({ done: Math.min(b + BATCH, tasks.length), total: tasks.length });
+      }
+
+      if (!cancelled) setStops(result);
     };
+
     run();
     return () => { cancelled = true; };
-  }, [activeCoords, hotels, activities, destinationCity, originAirport]);
+  }, [itineraryList, hotelList, activityList, activeCoords, destinationCity]);
 
-  // ── init Leaflet ───────────────────────────────────────────────────────────
+  // Init map
   useEffect(() => {
     if (!activeCoords || !containerRef.current || mapRef.current) return;
     import('leaflet').then(({ default: L }) => {
@@ -135,302 +274,195 @@ export default function TravelMap({
         zoomControl: false,
         attributionControl: false,
       });
-      tileRef.current = L.tileLayer(isDarkRef.current ? TILE_DARK : TILE_LIGHT, { maxZoom: 19 }).addTo(map);
+      tileRef.current = L.tileLayer(isDarkRef.current ? TILE_DARK : TILE_LIGHT, {
+        maxZoom: 19, crossOrigin: true,
+      }).addTo(map);
       L.control.zoom({ position: 'bottomright' }).addTo(map);
+      layerRef.current = L.layerGroup().addTo(map);
       mapRef.current = map;
     });
     return () => {
-      if (mapRef.current) { mapRef.current.remove(); mapRef.current = null; tileRef.current = null; }
+      if (mapRef.current) {
+        mapRef.current.remove();
+        mapRef.current = null; tileRef.current = null; layerRef.current = null;
+      }
     };
   }, [activeCoords]);
 
-  // ── swap tile layer when dark mode changes ────────────────────────────────
+  // Swap basemap on theme change
   useEffect(() => {
     if (!mapRef.current) return;
     import('leaflet').then(({ default: L }) => {
       if (tileRef.current) mapRef.current.removeLayer(tileRef.current);
-      tileRef.current = L.tileLayer(isDark ? TILE_DARK : TILE_LIGHT, { maxZoom: 19 }).addTo(mapRef.current);
+      tileRef.current = L.tileLayer(isDark ? TILE_DARK : TILE_LIGHT, { maxZoom: 19, crossOrigin: true }).addTo(mapRef.current);
     });
   }, [isDark]);
 
-  // ── sync markers, route line, fit bounds ──────────────────────────────────
-  useEffect(() => {
-    if (!mapRef.current || !pins.length) return;
-    import('leaflet').then(async ({ default: L }) => {
-      await import('leaflet.markercluster');
+  // Always-current ref so effects never read stale prop values (fixes stale closure bug).
+  // Updated in useLayoutEffect so it's ready before any useEffect reads it.
+  const latestRef = useRef({});
+  useLayoutEffect(() => {
+    latestRef.current = { stops, panel, activeDay, isDark, hoverStop, selectedStop, onHoverStop, onSelectStop };
+  });
 
-      if (clusterRef.current) { clusterRef.current.clearLayers(); mapRef.current.removeLayer(clusterRef.current); }
-      if (routeRef.current)   mapRef.current.removeLayer(routeRef.current);
-      Object.values(markersRef.current).forEach(m => m.remove());
-      markersRef.current = {};
+  const renderMarkers = useCallback((L, allStops, curPanel, curDay, dark, hover, selected, onHover, onSelect, noFit) => {
+    if (!mapRef.current || !layerRef.current) return;
+    layerRef.current.clearLayers();
 
-      const visiblePins = filter === 'all' ? pins : pins.filter(p => p.type === filter || p.type === 'destination');
+    const isDayPanel = curPanel === 'days';
+    const visibleStops = isDayPanel ? allStops.filter(s => String(s.dayNum) === String(curDay)) : allStops;
 
-      const cluster = L.markerClusterGroup({
-        showCoverageOnHover: false,
-        maxClusterRadius: 50,
-        iconCreateFunction: (c) => L.divIcon({
-          html: `<div style="width:38px;height:38px;border-radius:50%;background:#8b5cf6;color:#fff;display:flex;align-items:center;justify-content:center;font-size:13px;font-weight:700;box-shadow:0 3px 10px rgba(139,92,246,0.4);border:3px solid #fff;">${c.getChildCount()}</div>`,
-          iconSize: [38, 38], iconAnchor: [19, 19],
-        }),
+    visibleStops.forEach((stop, idx) => {
+      const number  = isDayPanel ? (idx + 1) : stop.order;
+      const color   = TYPE_COLORS[stop.type] || '#2c7a55';
+      const active  = hover === stop.stopId || selected === stop.stopId;
+
+      const icon = L.divIcon({
+        className: '',
+        html: markerHtml(number, color, active),
+        iconSize:   [active ? 34 : 26, active ? 34 : 26],
+        iconAnchor: [(active ? 34 : 26) / 2, (active ? 34 : 26) / 2],
+        popupAnchor: [0, -(active ? 34 : 26) / 2 - 4],
       });
-      clusterRef.current = cluster;
 
-      visiblePins.forEach(pin => {
-        const { color, label } = PIN[pin.type];
-        const marker = L.marker([pin.lat, pin.lng], { icon: makeIcon(L, pin.type) });
-        marker.bindTooltip(L.tooltip({
-          permanent: false, direction: 'top', offset: [0, -20], className: 'travel-tooltip',
-        }).setContent(`
-          <div class="tt-inner">
-            <div class="tt-head"><span class="tt-emoji">${PIN[pin.type].emoji}</span><span class="tt-name">${sanitizeText(pin.name)}</span></div>
-            ${pin.sub ? `<div class="tt-sub">${sanitizeText(pin.sub)}</div>` : ''}
-            <div class="tt-type" style="color:${color}">${label.toUpperCase()}</div>
-          </div>
-        `));
-        marker.on('mouseover', () => { setActivePin(pin.id); marker.setIcon(makeIcon(L, pin.type, true)); marker.openTooltip(); });
-        marker.on('mouseout',  () => { setActivePin(null);  marker.setIcon(makeIcon(L, pin.type, false)); });
-        marker.on('click',     () => { mapRef.current.flyTo([pin.lat, pin.lng], 16, { duration: 1 }); });
-        if (pin.type === 'destination' || pin.type === 'airport') {
-          marker.addTo(mapRef.current);
-        } else {
-          cluster.addLayer(marker);
-        }
-        markersRef.current[pin.id] = marker;
+      const marker = L.marker([stop.lat, stop.lng], { icon, zIndexOffset: active ? 1000 : 0 });
+      marker.bindPopup(
+        `<div class="mp-inner"><div class="mp-name">${sanitizeText(stop.name)}</div>` +
+        (stop.detail ? `<div class="mp-detail">${sanitizeText(stop.detail)}</div>` : '') +
+        '</div>',
+        { className: 'marco-popup' }
+      );
+      marker.on('mouseover', () => { onHover?.(stop.stopId); marker.openPopup(); });
+      marker.on('mouseout',  () => onHover?.(null));
+      marker.on('click',     () => {
+        onSelect?.(stop.stopId);
+        mapRef.current?.panTo([stop.lat, stop.lng], { animate: true });
+        marker.openPopup();
       });
-      mapRef.current.addLayer(cluster);
-
-      if (filter === 'all' || filter === 'activity') {
-        const actPins = pins.filter(p => p.type === 'activity').sort((a, b) => a.order - b.order);
-        if (actPins.length >= 2) {
-          const dest = pins.find(p => p.type === 'destination');
-          const routePoints = dest
-            ? [[dest.lat, dest.lng], ...actPins.map(p => [p.lat, p.lng])]
-            : actPins.map(p => [p.lat, p.lng]);
-          routeRef.current = L.polyline(routePoints, {
-            color: '#8b5cf6', weight: 2.5, opacity: 0.6, dashArray: '8, 8', lineCap: 'round',
-          }).addTo(mapRef.current);
-        }
-      }
-
-      if (visiblePins.length > 1) {
-        const bounds = L.latLngBounds(visiblePins.map(p => [p.lat, p.lng]));
-        mapRef.current.fitBounds(bounds, { padding: [48, 48], maxZoom: 15 });
+      marker.addTo(layerRef.current);
+      if (selected === stop.stopId) {
+        setTimeout(() => marker.openPopup(), 0);
       }
     });
-  }, [pins, filter]);
 
-  // ── active pin icon ────────────────────────────────────────────────────────
-  useEffect(() => {
-    if (!mapRef.current) return;
-    import('leaflet').then(({ default: L }) => {
-      Object.entries(markersRef.current).forEach(([id, m]) => {
-        const pin = pins.find(p => p.id === id);
-        if (pin) m.setIcon(makeIcon(L, pin.type, id === activePin));
-      });
-    });
-  }, [activePin, pins]);
-
-  const flyTo = useCallback((pin) => {
-    setActivePin(pin.id);
-    if (mapRef.current) {
-      mapRef.current.flyTo([pin.lat, pin.lng], 16, { duration: 1 });
-      setTimeout(() => markersRef.current[pin.id]?.openTooltip(), 1100);
+    if (isDayPanel && visibleStops.length >= 2) {
+      const accentColor = dark ? '#42c0e6' : '#0d6e87';
+      L.polyline(visibleStops.map(s => [s.lat, s.lng]), {
+        color: accentColor, weight: 2.5, opacity: 0.65, dashArray: '1 8', lineCap: 'round',
+      }).addTo(layerRef.current);
     }
+
+    if (!noFit && visibleStops.length > 0) {
+      try {
+        const bounds = L.latLngBounds(visibleStops.map(s => [s.lat, s.lng]));
+        mapRef.current.fitBounds(bounds, { padding: [55, 55], maxZoom: isDayPanel ? 14 : 12 });
+      } catch { /* ignore invalid bounds */ }
+    }
+
+    // Use rAF instead of setTimeout — fires after paint, no timer leak
+    requestAnimationFrame(() => mapRef.current?.invalidateSize());
   }, []);
 
-  // ── external highlight: single name → map pin ─────────────────────────────
+  // Full render + fitBounds when panel/day/stops/theme changes
   useEffect(() => {
-    if (!highlightName || !pins.length) return;
-    const needle = String(highlightName).toLowerCase();
-    const pin =
-      pins.find(p => p.name && p.name.toLowerCase() === needle) ||
-      pins.find(p => p.name && (p.name.toLowerCase().includes(needle) || needle.includes(p.name.toLowerCase())));
-    if (pin && mapRef.current) {
-      mapRef.current.flyTo([pin.lat, pin.lng], 16, { duration: 1 });
-      setTimeout(() => markersRef.current[pin.id]?.openTooltip(), 1100);
-    }
-  }, [highlightName, pins, flyTo]);
-
-  // ── day focus: zoom to multiple named places ───────────────────────────────
-  useEffect(() => {
-    if (!focusNames?.length || !pins.length || !mapRef.current) return;
-    const targets = [];
-    for (const name of focusNames) {
-      const needle = name.toLowerCase();
-      const match =
-        pins.find(p => p.name?.toLowerCase() === needle) ||
-        pins.find(p => p.name && (p.name.toLowerCase().includes(needle) || needle.includes(p.name.toLowerCase())));
-      if (match && !targets.find(t => t.id === match.id)) targets.push(match);
-    }
-    if (!targets.length) return;
+    if (!mapRef.current || !layerRef.current) return;
+    const { stops: s, panel: p, activeDay: d, isDark: dk, hoverStop: h, selectedStop: sel, onHoverStop: onH, onSelectStop: onSel } = latestRef.current;
+    if (!s.length) return;
     import('leaflet').then(({ default: L }) => {
-      if (targets.length === 1) {
-        mapRef.current.flyTo([targets[0].lat, targets[0].lng], 15, { duration: 0.8 });
-      } else {
-        const bounds = L.latLngBounds(targets.map(p => [p.lat, p.lng]));
-        mapRef.current.fitBounds(bounds, { padding: [60, 60], maxZoom: 15 });
+      renderMarkers(L, s, p, d, dk, h, sel, onH, onSel, false);
+    });
+  }, [stops, panel, activeDay, isDark, renderMarkers]);
+
+  // Restyle + pan when hover/selection changes (no refit)
+  useEffect(() => {
+    if (!mapRef.current || !layerRef.current) return;
+    const { stops: s, panel: p, activeDay: d, isDark: dk, onHoverStop: onH, onSelectStop: onSel } = latestRef.current;
+    if (!s.length) return;
+    import('leaflet').then(({ default: L }) => {
+      renderMarkers(L, s, p, d, dk, hoverStop, selectedStop, onH, onSel, true);
+      if (selectedStop) {
+        const target = s.find(st => st.stopId === selectedStop);
+        if (target) mapRef.current?.panTo([target.lat, target.lng], { animate: true });
       }
     });
-  }, [focusNames, pins]);
+  }, [hoverStop, selectedStop, renderMarkers]);
 
-  const progress = totalTasks > 0 ? Math.round((geocoded / totalTasks) * 100) : 100;
-
-  const grouped = [
-    { type: 'destination', items: pins.filter(p => p.type === 'destination') },
-    { type: 'airport',     items: pins.filter(p => p.type === 'airport') },
-    { type: 'hotel',       items: pins.filter(p => p.type === 'hotel') },
-    { type: 'activity',    items: pins.filter(p => p.type === 'activity') },
-  ].filter(g => g.items.length && (filter === 'all' || g.type === filter || g.type === 'destination'));
-
-  const typeCounts = { hotel: 0, activity: 0, airport: 0 };
-  pins.forEach(p => { if (typeCounts[p.type] !== undefined) typeCounts[p.type]++; });
-
-  // Dark-mode-aware sidebar tokens
-  const sb = isDark
-    ? {
-        text: 'rgba(255,255,255,0.88)', sub: 'rgba(255,255,255,0.38)',
-        bg: 'rgba(255,255,255,0.05)', border: 'rgba(255,255,255,0.09)',
-        filterBg: 'rgba(255,255,255,0.08)', filterText: 'rgba(255,255,255,0.48)',
-        progressText: 'rgba(255,255,255,0.38)', progressTrack: 'rgba(255,255,255,0.1)',
-        badge: 'rgba(14,18,26,0.92)', badgeText: 'rgba(255,255,255,0.7)',
-        badgeBorder: 'rgba(255,255,255,0.12)', badgeDivider: 'rgba(255,255,255,0.14)',
-        mapBorder: 'rgba(255,255,255,0.1)',
-      }
-    : {
-        text: '#1a1a2e', sub: 'rgba(0,0,0,0.4)',
-        bg: 'rgba(0,0,0,0.028)', border: 'rgba(0,0,0,0.07)',
-        filterBg: 'rgba(0,0,0,0.06)', filterText: 'rgba(0,0,0,0.52)',
-        progressText: 'rgba(0,0,0,0.4)', progressTrack: 'rgba(0,0,0,0.08)',
-        badge: 'rgba(255,255,255,0.95)', badgeText: 'rgba(0,0,0,0.65)',
-        badgeBorder: 'rgba(0,0,0,0.08)', badgeDivider: 'rgba(0,0,0,0.12)',
-        mapBorder: 'rgba(0,0,0,0.1)',
-      };
+  const hasStops = stops.length > 0;
 
   return (
     <>
       <style>{`
-        .travel-tooltip { background:transparent!important;border:none!important;box-shadow:none!important; }
-        .travel-tooltip::before { display:none!important; }
-        .tt-inner { background:rgba(14,18,28,0.96);border:1px solid rgba(255,255,255,0.12);border-radius:11px;padding:10px 14px;min-width:140px;backdrop-filter:blur(10px);box-shadow:0 6px 24px rgba(0,0,0,0.36); }
-        .tt-head { display:flex;align-items:center;gap:7px;margin-bottom:3px; }
-        .tt-emoji { font-size:17px; }
-        .tt-name { font-weight:700;font-size:13px;color:#f3f4f6;white-space:nowrap; }
-        .tt-sub { font-size:11px;color:rgba(255,255,255,0.48);margin-bottom:4px; }
-        .tt-type { font-size:10px;font-weight:700;letter-spacing:0.8px; }
-        .leaflet-control-zoom { border:none!important;box-shadow:0 2px 8px rgba(0,0,0,0.18)!important; }
-        .leaflet-control-zoom a { background:#fff!important;color:#444!important;border:1px solid rgba(0,0,0,0.1)!important;border-radius:8px!important;margin-bottom:4px!important;font-weight:600!important; }
-        .leaflet-control-zoom a:hover { background:#f5f5f5!important;color:#111!important; }
-        .marker-cluster { background:transparent!important; }
-        .marker-cluster div { background:transparent!important; }
+        .marco-popup .leaflet-popup-content-wrapper {
+          background: rgba(255,253,250,0.97);
+          color: #241f19;
+          border: 1px solid rgba(74,62,48,0.13);
+          border-radius: 13px;
+          box-shadow: 0 18px 48px rgba(60,45,30,0.12);
+          padding: 0;
+        }
+        .marco-popup .leaflet-popup-tip-container { display: none; }
+        .marco-popup .leaflet-popup-content { margin: 0; }
+        .mp-inner { padding: 10px 14px; }
+        .mp-name   { font-weight: 600; font-size: 13px; }
+        .mp-detail { font-size: 11px; opacity: 0.66; margin-top: 3px; }
+        .leaflet-control-zoom { border: none !important; box-shadow: 0 2px 8px rgba(0,0,0,0.18) !important; }
+        .leaflet-control-zoom a { background: #fff !important; color: #444 !important; border: 1px solid rgba(0,0,0,0.1) !important; border-radius: 8px !important; margin-bottom: 4px !important; font-weight: 600 !important; }
+        .leaflet-control-zoom a:hover { background: #f5f5f5 !important; }
+        @keyframes mapPulse {
+          0%   { opacity: 0.4; transform: scale(1); }
+          50%  { opacity: 0.9; transform: scale(1.04); }
+          100% { opacity: 0.4; transform: scale(1); }
+        }
       `}</style>
 
-      <div style={{ display: 'flex', gap: 12, height: '100%', minHeight: 320, padding: '12px 14px 12px 12px' }}>
-
-        {/* ── Sidebar ── */}
-        <div style={{ width: 195, flexShrink: 0, display: 'flex', flexDirection: 'column', gap: 10, overflow: 'hidden' }}>
-
-          {/* filter chips */}
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
-            {FILTERS.filter(f => f.key === 'all' || typeCounts[f.key] > 0).map(f => (
-              <button key={f.key} onClick={() => setFilter(f.key)} style={{
-                padding: '4px 10px', borderRadius: 20, border: 'none', cursor: 'pointer',
-                fontSize: 11, fontWeight: 600, transition: 'all 0.15s',
-                background: filter === f.key ? '#8b5cf6' : sb.filterBg,
-                color: filter === f.key ? '#fff' : sb.filterText,
-              }}>{f.label}</button>
-            ))}
-          </div>
-
-          {/* geocoding progress */}
-          {loading && totalTasks > 0 && (
-            <div>
-              <div style={{ fontSize: 11, color: sb.progressText, marginBottom: 4 }}>Finding locations… {progress}%</div>
-              <div style={{ height: 3, background: sb.progressTrack, borderRadius: 3 }}>
-                <div style={{ height: '100%', width: `${progress}%`, background: '#8b5cf6', borderRadius: 3, transition: 'width 0.3s' }} />
-              </div>
-            </div>
-          )}
-
-          {/* pin list */}
-          <div style={{ flex: 1, overflowY: 'auto', paddingRight: 2, display: 'flex', flexDirection: 'column', gap: 12 }}>
-            {grouped.map(({ type, items }) => {
-              const { color, label } = PIN[type];
-              return (
-                <div key={type}>
-                  <div style={{ fontSize: 10, fontWeight: 700, letterSpacing: 1, color, marginBottom: 5, paddingLeft: 2, textTransform: 'uppercase' }}>
-                    {label}{items.length > 1 ? 's' : ''}
-                  </div>
-                  {items.map(pin => (
-                    <SidebarItem key={pin.id} pin={pin} active={activePin === pin.id} onHover={setActivePin} onClick={flyTo} sb={sb} />
-                  ))}
-                </div>
-              );
-            })}
-          </div>
-        </div>
-
-        {/* ── Map canvas ── */}
-        <div style={{ flex: 1, borderRadius: 14, overflow: 'hidden', position: 'relative', border: `1px solid ${sb.mapBorder}`, boxShadow: '0 2px 16px rgba(0,0,0,0.12)' }}>
-          <div ref={containerRef} style={{ width: '100%', height: '100%' }} />
-
-          {/* pin count badge */}
-          {!loading && pins.length > 1 && (
+      <div style={{ width: '100%', height: '100%', position: 'relative' }}>
+        {!hasStops && (() => {
+          const { done, total } = geocodingProgress;
+          const pct = total > 0 ? Math.round((done / total) * 100) : 0;
+          const showBar = total > 0;
+          return (
             <div style={{
-              position: 'absolute', top: 12, left: 12, zIndex: 800,
-              background: sb.badge, border: `1px solid ${sb.badgeBorder}`,
-              borderRadius: 20, padding: '5px 12px', fontSize: 11, color: sb.badgeText,
-              backdropFilter: 'blur(10px)', boxShadow: '0 2px 10px rgba(0,0,0,0.15)',
-              display: 'flex', alignItems: 'center', gap: 8,
+              position: 'absolute', inset: 0, display: 'flex', flexDirection: 'column',
+              alignItems: 'center', justifyContent: 'center', zIndex: 500,
+              pointerEvents: 'none', gap: 10,
             }}>
-              {Object.entries(typeCounts).filter(([, n]) => n > 0).map(([t, n]) => (
-                <span key={t}>{PIN[t].emoji} {n}</span>
-              ))}
-              {pins.filter(p => p.type === 'activity').length >= 2 && (
-                <span style={{ borderLeft: `1px solid ${sb.badgeDivider}`, paddingLeft: 8, color: '#8b5cf6', fontWeight: 600 }}>
-                  Route ✦
-                </span>
+              <div style={{
+                fontSize: 12, fontWeight: 600,
+                color: isDark ? 'rgba(255,255,255,0.45)' : 'rgba(0,0,0,0.35)',
+                animation: 'mapPulse 1.8s ease-in-out infinite',
+              }}>
+                {showBar ? `Finding locations… ${pct}%` : 'Finding locations…'}
+              </div>
+              {showBar && (
+                <div style={{ width: 120, height: 3, borderRadius: 999, background: isDark ? 'rgba(255,255,255,0.1)' : 'rgba(0,0,0,0.08)', overflow: 'hidden' }}>
+                  <div style={{ height: '100%', width: `${pct}%`, borderRadius: 999, background: isDark ? '#42c0e6' : '#0d6e87', transition: 'width 0.3s ease' }} />
+                </div>
               )}
             </div>
-          )}
-        </div>
-      </div>
-    </>
-  );
-}
+          );
+        })()}
 
-function SidebarItem({ pin, active, onHover, onClick, sb }) {
-  const { color, emoji } = PIN[pin.type];
-  return (
-    <div
-      onClick={() => onClick(pin)}
-      onMouseEnter={() => onHover(pin.id)}
-      onMouseLeave={() => onHover(null)}
-      style={{
-        display: 'flex', alignItems: 'center', gap: 9,
-        padding: '7px 9px', borderRadius: 10, cursor: 'pointer', marginBottom: 3,
-        background: active ? `${color}18` : sb.bg,
-        border: `1px solid ${active ? color + '55' : sb.border}`,
-        transition: 'all 0.15s',
-        boxShadow: active ? `0 2px 8px ${color}22` : 'none',
-      }}
-    >
-      <div style={{
-        width: 28, height: 28, borderRadius: '50%', flexShrink: 0, fontSize: 13,
-        background: active ? color : `${color}22`,
-        display: 'flex', alignItems: 'center', justifyContent: 'center',
-        transition: 'all 0.2s',
-      }}>{emoji}</div>
-      <div style={{ flex: 1, minWidth: 0 }}>
-        <div style={{ fontSize: 12, fontWeight: 600, color: sb.text, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-          {pin.name}
-        </div>
-        {pin.sub && (
-          <div style={{ fontSize: 10, color: sb.sub, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', marginTop: 1 }}>
-            {pin.sub}
+        <div ref={containerRef} style={{ width: '100%', height: '100%' }} />
+
+        {hasStops && (
+          <div style={{
+            position: 'absolute', bottom: 40, left: 12, zIndex: 800,
+            background: isDark ? 'rgba(20,26,38,0.92)' : 'rgba(255,253,250,0.92)',
+            border: `1px solid ${isDark ? 'rgba(255,255,255,0.08)' : 'rgba(74,62,48,0.11)'}`,
+            borderRadius: 10, padding: '5px 10px', fontSize: 11,
+            backdropFilter: 'blur(8px)',
+            display: 'flex', gap: 10,
+            color: isDark ? 'rgba(255,255,255,0.65)' : 'rgba(36,31,25,0.65)',
+          }}>
+            {[['#0d6e87','Flights'],['#a9712f','Stay'],['#2c7a55','Explore']].map(([c, l]) => (
+              <span key={l} style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+                <span style={{ width: 8, height: 8, borderRadius: '50%', background: c, display: 'inline-block' }} />
+                {l}
+              </span>
+            ))}
           </div>
         )}
       </div>
-    </div>
+    </>
   );
 }

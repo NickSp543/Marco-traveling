@@ -406,9 +406,14 @@ def get_state(session_id: SessionIdPath, _owner: str = Depends(require_session_o
 
     # נזריק רק את הנתונים הנקיים!
     raw_values["planner_task_results"] = {
-        "fetch_flights": _extract_component_data("fetch_flights"),
-        "fetch_hotels": _extract_component_data("fetch_hotels"),
-        "fetch_weather": _extract_component_data("fetch_weather")
+        "fetch_flights":           _extract_component_data("fetch_flights"),
+        "fetch_hotels":            _extract_component_data("fetch_hotels"),
+        "fetch_weather":           _extract_component_data("fetch_weather"),
+        "fetch_restaurants":       _extract_component_data("fetch_restaurants"),
+        "local_transport_guide":   _extract_component_data("local_transport_guide"),
+        "airport_transfer_info":   _extract_component_data("airport_transfer_info"),
+        "events_finder":           _extract_component_data("events_finder"),
+        "live_currency_conversion":_extract_component_data("live_currency_conversion"),
     }
 
     # 3. קידוד בטוח — explicit allow-list (Finding 4: state over-exposure).

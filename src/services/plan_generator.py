@@ -50,7 +50,10 @@ def _money_value(value) -> Optional[float]:
     if value in (None, ""):
         return None
     try:
-        return float(re.sub(r"[^0-9.-]", "", str(value)))
+        match = re.search(r"-?\d[\d,]*(?:\.\d+)?", str(value))
+        if not match:
+            return None
+        return float(match.group(0).replace(",", ""))
     except (TypeError, ValueError):
         return None
 
@@ -393,6 +396,7 @@ def _build_final_plan(
             destination_city=context.destination_city,
             destination_country=context.destination_country,
             duration_days=context.duration_days,
+            num_travelers=context.num_travelers,
             travel_month=context.travel_month,
             total_budget=context.total_budget,
             currency=context.currency or "USD",

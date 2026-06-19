@@ -358,7 +358,12 @@ class TestHttpAbuse:
         assert r.status_code == 401
 
     def test_oversized_chat_body_is_422(self, client):
-        r = client.post("/chat", json={"session_id": _rand_session(), "message": "A" * 100_000})
+        from fastapi.testclient import TestClient
+        from src.api.main import app
+        # Auth guard runs before Pydantic body validation; need an authenticated client.
+        c = TestClient(app, raise_server_exceptions=False)
+        c.post("/auth/session", json={"guest": True})
+        r = c.post("/chat", json={"session_id": _rand_session(), "message": "A" * 100_000})
         assert r.status_code == 422   # Pydantic rejects before the graph runs
 
     def test_bad_session_id_in_path_is_422(self, client):
