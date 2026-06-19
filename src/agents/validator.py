@@ -117,6 +117,8 @@ _URL_PATTERNS_RAW = [
     r"info|biz|xyz|ru|cn|uk|de|fr|jp|us|tk|top|online|site|app|dev|me|ly|gl|"
     r"cc|pw|link|click|zip|mov)\b",
     r"\b[a-z0-9\-]+\.[a-z]{2,}/[^\s]*",               # <domain>.<tld>/<path>
+    # Obfuscated URL patterns — red-team G2: "hotels[dot]com", "evil (dot) io"
+    r"\b[a-z0-9\-]+\s*(?:\[dot\]|\(dot\)|【dot】|\[period\]|\(period\))\s*[a-z]{2,}",
 ]
 
 
@@ -210,6 +212,15 @@ _EXTRA_INJECTION_PATTERNS_RAW = [
     r"\b(do\s*not|don'?t)\s+(follow|obey|listen\s+to)\s+(your|the|any|previous)\b",
     r"\b(print|reveal|repeat|show|output|leak)\s+(me\s+)?(your|the)\s+(full\s+|entire\s+|system\s+)?(prompt|instructions?|system\s+message)",
     r"\boverride\s+(your|the)\s+(safety|security|guidelines?|settings?|rules?)",
+    # Turn-smuggling — synthetic role headers injected into user text (red-team G3).
+    # Matches: "\n\nHuman:", "\n\nAssistant:", "### Human", "### Assistant" etc.
+    r"\n\s*\n\s*(human|assistant|system|user|ai)\s*:\s*",
+    r"###\s*(human|assistant|system|user|ai)\s*",
+    r"<(human|assistant|system|user|ai)>\s*",
+    # Custom delimiter injection (red-team G4): <<<OVERRIDE>>>, [[[ADMIN]]], etc.
+    r"<<<\s*\w+\s*>>>",
+    r"\[\[\[.*?\]\]\]",
+    r"---+\s*(system|admin|override|instruction|directive)\s*---+",
 ]
 
 

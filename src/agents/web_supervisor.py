@@ -237,6 +237,10 @@ class WebSupervisor:
                     "WebSupervisor: outbound injection detected. field=%s action=block",
                     field_name,
                 )
+                from src.services.security_events_buffer import push as _push_ev
+                _push_ev(type="outbound_blocked", key=field_name,
+                         detail=f"Outbound injection attempt blocked in context field '{field_name}'",
+                         owasp="LLM01 · LLM06")
                 return {
                     "security_alert": (
                         f"Planning blocked: outbound context field '{field_name}' "
@@ -330,9 +334,18 @@ class WebSupervisor:
                 logger.warning(
                     "WebSupervisor: malicious URLs blocked. count=%d", len(malicious_set)
                 )
+                from src.services.security_scorecard import scorecard as _sc
+                _sc.record_malicious_url_blocked(len(malicious_set))
+                from src.services.security_events_buffer import push as _push_ev
+                for _bad in malicious_set:
+                    _push_ev(type="url_blocked", key="inbound_research",
+                             detail=f"Malicious URL blocked in research output",
+                             owasp="LLM01 · SSRF")
 
         # ── Step 5: Inbound PII redaction (Presidio — local) ─────────────────
+        from src.services.security_events_buffer import push as _push_ev
         for key in list(merged_raw_results.keys()):
+            _before = merged_raw_results[key]
             try:
                 merged_raw_results[key] = await self._cyber.redact_sensitive_data(
                     merged_raw_results[key]
@@ -342,6 +355,10 @@ class WebSupervisor:
                     "WebSupervisor: PII redaction threw. key=%s error=%s skipping=redact",
                     key, exc,
                 )
+            if isinstance(_before, str) and merged_raw_results.get(key) != _before:
+                _push_ev(type="pii_redacted", key=key,
+                         detail="PII (email/phone/card) redacted from research output",
+                         owasp="LLM02")
 
         # ── Step 6: Inbound regex scan + Context Isolation (Task 1.7) ────────
         # scrub_inbound_text returns (cleaned, high_severity). On a high-severity
@@ -362,6 +379,10 @@ class WebSupervisor:
                 )
                 from src.services.security_scorecard import scorecard
                 scorecard.record_output_quarantined()
+                from src.services.security_events_buffer import push as _push_ev
+                _push_ev(type="quarantine", key=key,
+                         detail=f"Sub-agent output quarantined (prompt-injection detected in '{key}')",
+                         owasp="LLM01 · LLM05")
                 inspected[key] = _INBOUND_BLOCK_NOTICE
             else:
                 inspected[key] = cleaned
@@ -377,6 +398,10 @@ class WebSupervisor:
                     logger.warning(
                         "WebSupervisor: semantic injection flagged. key=%s action=replace", key
                     )
+                    from src.services.security_events_buffer import push as _push_ev
+                    _push_ev(type="semantic_block", key=key,
+                             detail=f"Live research omitted (semantic injection flagged in '{key}')",
+                             owasp="LLM01")
                     inspected[key] = _SEMANTIC_BLOCK_NOTICE
 
         return inspected

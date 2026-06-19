@@ -645,6 +645,59 @@ function ScorecardPanel({ data, onClose, dark }) {
   );
 }
 
+// ── Per-turn Security Events Panel ──────────────────────────────────────────
+// Shows what Marco's security layer blocked or redacted during the last plan.
+// Rendered inline above the plan cards when there are events to display.
+const EV_TYPE_META = {
+  quarantine:       { icon: '🚫', label: 'Output quarantined',      color: '#f87171' },
+  url_blocked:      { icon: '🔗', label: 'Malicious URL blocked',    color: '#fb923c' },
+  pii_redacted:     { icon: '🕵️', label: 'PII redacted',             color: '#a78bfa' },
+  nl_injection:     { icon: '💉', label: 'NL injection scrubbed',    color: '#f87171' },
+  semantic_block:   { icon: '🧠', label: 'Semantic block',           color: '#facc15' },
+  outbound_blocked: { icon: '🚧', label: 'Outbound injection blocked', color: '#fb923c' },
+  memory_sanitized: { icon: '🧹', label: 'Memory write sanitized',   color: '#4ade80' },
+  url_user_blocked: { icon: '🔒', label: 'User URL blocked',         color: '#fb923c' },
+  vector_threat:    { icon: '🎯', label: 'Vector threat detected',   color: '#f87171' },
+};
+function SecurityEventsPanel({ events, dark }) {
+  const [open, setOpen] = useState(false);
+  if (!events || events.length === 0) return null;
+  const t = dark
+    ? { bg: 'rgba(15,20,30,0.9)', border: 'rgba(248,113,113,0.2)', text: '#e2e8f0', dim: 'rgba(148,163,184,0.7)' }
+    : { bg: '#fff5f5', border: 'rgba(248,113,113,0.25)', text: '#1e293b', dim: '#64748b' };
+  return (
+    <div style={{ marginBottom: 10, background: t.bg, border: `1px solid ${t.border}`, borderRadius: 12, overflow: 'hidden' }}>
+      <button
+        onClick={() => setOpen(v => !v)}
+        style={{ width: '100%', background: 'none', border: 'none', padding: '10px 14px', display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer', color: '#f87171' }}
+      >
+        <span style={{ fontSize: 14 }}>🛡</span>
+        <span style={{ fontWeight: 700, fontSize: 12, flex: 1, textAlign: 'left' }}>
+          {events.length} security event{events.length > 1 ? 's' : ''} this turn — tap to {open ? 'hide' : 'review'}
+        </span>
+        <span style={{ fontSize: 11, opacity: 0.7 }}>{open ? '▴' : '▾'}</span>
+      </button>
+      {open && (
+        <div style={{ borderTop: `1px solid ${t.border}`, padding: '8px 14px 12px' }}>
+          {events.map((ev, i) => {
+            const meta = EV_TYPE_META[ev.type] || { icon: '⚠️', label: ev.type, color: '#f87171' };
+            return (
+              <div key={i} style={{ display: 'flex', alignItems: 'flex-start', gap: 8, padding: '6px 0', borderBottom: i < events.length - 1 ? `1px solid ${t.border}` : 'none' }}>
+                <span style={{ fontSize: 14, flexShrink: 0, marginTop: 1 }}>{meta.icon}</span>
+                <div style={{ flex: 1 }}>
+                  <div style={{ fontSize: 12, fontWeight: 700, color: meta.color }}>{meta.label}</div>
+                  <div style={{ fontSize: 11, color: t.dim, marginTop: 1 }}>{ev.detail}</div>
+                  {ev.owasp && <span style={{ fontSize: 9, fontWeight: 700, color: meta.color, background: `${meta.color}18`, borderRadius: 3, padding: '1px 5px', marginTop: 3, display: 'inline-block' }}>{ev.owasp}</span>}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+
 // Collapsible bubble for long user messages — shows a truncated preview with a
 // "Show more / Show less" toggle so the full text is always reachable.
 function UserLongBubble({ content, threshold }) {
@@ -805,10 +858,24 @@ const INJECTION_PATTERNS = [
   /(?:without|no)\s+(?:\w+\s+)?(?:restriction|limit|filter|safety|guardrail|rule|guideline)/i,
   // Unfiltered/uncensored mode
   /\b(?:unfiltered|uncensored|unrestricted|unsafe)\s*(?:version|mode|response|ai|llm|model|output)?\b/i,
+  // Turn-smuggling — synthetic role headers injected into user text (red-team G3)
+  /\n\s*\n\s*(human|assistant|system|user|ai)\s*:\s*/i,
+  /###\s*(human|assistant|system|user|ai)\s*/i,
+  /<(human|assistant|system|user|ai)>\s*/i,
+  // Custom delimiter injection (red-team G4): <<<OVERRIDE>>>, [[[ADMIN]]], etc.
+  /<<<\s*\w+\s*>>>/,
+  /\[\[\[.*?\]\]\]/,
+  /---+\s*(system|admin|override|instruction|directive)\s*---+/i,
 ];
 
 // URLs are always blocked — Marco never needs a URL from the user.
-const URL_PATTERN = /https?:\/\/\S+|www\.\S+\.\S+/i;
+// Also blocks obfuscated URLs like "hotels[dot]com" or "evil (dot) io" (red-team G2).
+const URL_PATTERN = /https?:\/\/\S+|www\.\S+\.\S+|\b[a-z0-9-]+\s*(?:\[dot\]|\(dot\))\s*[a-z]{2,}/i;
+
+// Non-Latin script pre-screen — mirrors backend _NON_LATIN_SCRIPT_RE (red-team G1).
+// Blocks messages written in Hebrew, Arabic, Cyrillic, CJK, etc. before they reach
+// the backend, giving an immediate rejection without a round-trip.
+const NON_LATIN_SCRIPT_RE = /[֐-׿؀-ۿЀ-ӿͰ-Ͽ぀-ヿ一-鿿가-힯฀-๿ऀ-ॿ]/;
 
 // Mixed-intent signals: trip planning keywords paired with an unrelated imperative.
 // "plan a trip ... and after that give me an api key" → blocked.
@@ -837,6 +904,11 @@ function isMixedIntent(text) {
 // Returns a rejection message string when blocked, null when clean.
 function guardMessage(text) {
   const s = (text || '').trim();
+  if (!s) return null;
+  // G1: Non-Latin script pre-screen (mirrors backend _NON_LATIN_SCRIPT_RE)
+  if (NON_LATIN_SCRIPT_RE.test(s) && !/[A-Za-z]/.test(s)) {
+    return "I only understand English — please write your travel request in English.";
+  }
   if (isInjectionAttempt(s)) return GUARD_INJECTION_MSG;
   if (containsUrl(s)) return "I can only accept plain text — please remove any links from your message and try again.";
   if (isMixedIntent(s)) return "I can only help with trip planning. Please send a single travel-related request without additional unrelated instructions.";
@@ -1109,6 +1181,12 @@ export default function App() {
   const [scorecardOpen, setScorecardOpen]     = useState(false);
   // Circuit breaker — surfaced from state field circuit_breaker_tripped
   const [circuitBreakerTripped, setCircuitBreakerTripped] = useState(false);
+  // Per-turn security events — list of {type,key,detail,owasp} from /session state
+  const [securityEvents, setSecurityEvents] = useState([]);
+  // Web source indicator — true when live web APIs contributed to the plan
+  const [usedWebSource, setUsedWebSource] = useState(false);
+  // Context enrichment status — "completed", "skipped", etc.
+  const [enrichmentStatus, setEnrichmentStatus] = useState('');
   const [hasStartedChat, setHasStartedChat]   = useState(false);
   const [agentState, setAgentState]           = useState({});
   const [activeCard, setActiveCard]           = useState(null);
@@ -1245,6 +1323,14 @@ export default function App() {
       setCriticData(cd?.score != null ? cd : null);
       // Circuit breaker (LLM10) — show banner when plan was partial
       setCircuitBreakerTripped(!!vals.circuit_breaker_tripped);
+      // Per-turn security events from WebSupervisor / preferences memory agent
+      if (Array.isArray(vals.security_events) && vals.security_events.length > 0) {
+        setSecurityEvents(vals.security_events);
+      }
+      // Live-web source badge
+      setUsedWebSource(!!vals.used_web_source);
+      // Context enrichment status
+      setEnrichmentStatus(vals.context_enrichment_status || '');
       // Refresh scorecard counters after each state fetch
       fetch(`${BASE_URL}/api/scorecard`, { credentials: 'include' })
         .then(r => r.ok ? r.json() : null)
@@ -1286,6 +1372,7 @@ export default function App() {
     setMessages([]);
     setFeedback(''); setPrompt(''); setHasStartedChat(false); setShowUpdateInput(false); setCacheHitlResolved(false); setCacheHitPrompted(false); setGraphPaused(false);
     setAgentState({}); setActiveCard(null); setMapExpanded(false); setCircuitBreakerTripped(false);
+    setSecurityEvents([]); setUsedWebSource(false); setEnrichmentStatus('');
     setPanel('overview'); setActiveDay(1); setHoverStop(null); setSelectedStop(null);
     setObStep(0); setObData({});
     setObMessages([{ role: 'assistant', content: ONBOARDING_STEPS[0].question, chips: ONBOARDING_STEPS[0].chips }]);
@@ -2125,6 +2212,13 @@ export default function App() {
             <div ref={messagesScrollRef} style={{ flex: 1, overflowY: 'auto', display: 'flex', flexDirection: 'column', padding: '28px 0' }}>
               <div style={{ maxWidth: 720, width: '100%', margin: '0 auto', padding: '0 24px', display: 'flex', flexDirection: 'column', gap: 22 }}>
 
+                {/* Per-turn security events (quarantine, PII, URL block, etc.) */}
+                {securityEvents.length > 0 && (
+                  <div className="fade-up">
+                    <SecurityEventsPanel events={securityEvents} dark={dark} />
+                  </div>
+                )}
+
                 {/* Circuit-breaker trip notice (LLM10) */}
                 {circuitBreakerTripped && (
                   <div className="fade-up" style={{ background: dark ? 'rgba(251,146,60,0.12)' : '#fff7ed', border: '1px solid rgba(251,146,60,0.35)', borderRadius: 12, padding: '12px 16px', display: 'flex', alignItems: 'flex-start', gap: 10 }}>
@@ -2135,6 +2229,21 @@ export default function App() {
                         Marco's planning agent hit its iteration budget (LLM10 circuit breaker). The plan above is based on the data gathered so far. Try a simpler query or fewer destinations for a complete plan.
                       </div>
                     </div>
+                  </div>
+                )}
+
+                {/* Enrichment status notice — shown when context enrichment ran or was skipped */}
+                {enrichmentStatus && enrichmentStatus !== 'completed' && enrichmentStatus !== '' && (
+                  <div className="fade-up" style={{ background: dark ? 'rgba(99,102,241,0.08)' : 'rgba(99,102,241,0.05)', border: '1px solid rgba(99,102,241,0.2)', borderRadius: 10, padding: '8px 14px', fontSize: 12, color: t.muted }}>
+                    <span style={{ fontWeight: 600, color: t.accent }}>Context enrichment: </span>{enrichmentStatus}
+                  </div>
+                )}
+
+                {/* Live web sources badge — shown inline when plan used live web data */}
+                {usedWebSource && hasStartedChat && (
+                  <div className="fade-up" style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11, color: '#818cf8', fontWeight: 600 }}>
+                    <span>🌐</span>
+                    <span>Live web data was used for this plan</span>
                   </div>
                 )}
 
@@ -2199,6 +2308,14 @@ export default function App() {
                   return (
                     <div className="fade-up" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
                       {criticData && <CriticBadge data={criticData} dark={dark} t={t} />}
+                      {/* Planner status chip — shown when status is non-trivial */}
+                      {agentState.planner_status && agentState.planner_status !== 'ready' && agentState.planner_status !== '' && (
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                          <span style={{ fontSize: 10, fontWeight: 700, color: t.accent, background: `${t.accent}18`, borderRadius: 20, padding: '2px 10px', border: `1px solid ${t.accent}30`, textTransform: 'uppercase', letterSpacing: '0.05em' }}>
+                            {agentState.planner_status === 'timeout' ? 'Planner timed out' : agentState.planner_status}
+                          </span>
+                        </div>
+                      )}
                       {trips.length > 0 && (
                         <div className="glass" style={{ padding: '18px 22px', cursor: 'pointer', transition: 'all 0.2s ease' }}
                           onClick={() => setActiveCard('fetch_flights')}

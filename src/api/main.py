@@ -430,6 +430,13 @@ def get_state(session_id: SessionIdPath, _owner: str = Depends(require_session_o
         "over_budget", "web_enrichment",
         # LLM10 circuit-breaker signal — safe to expose: bool only, no internals.
         "circuit_breaker_tripped",
+        # Live-web indicator — bool, tells UI to show "web sources used" badge.
+        "used_web_source",
+        # Per-turn security events — list of {type,key,detail,owasp} dicts; no raw
+        # attacker content (metadata only), safe to expose to the React UI.
+        "security_events",
+        # Context enrichment status — string summary of enrichment phase.
+        "context_enrichment_status",
     )
     safe_values = {
         k: jsonable_encoder(raw_values[k])

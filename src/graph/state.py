@@ -134,3 +134,9 @@ class AgentState(TypedDict):
     # Structured final plan — populated after a complete plan is generated.
     # Deserialise with: FinalPlan(**state["final_plan"])
     final_plan: Dict[str, Any]
+
+    # Per-turn security events list — accumulated by WebSupervisor and validator
+    # during this planning turn. Exposed (safe subset) via /session/{id}/state so
+    # the React UI can display what was blocked/redacted in the current plan.
+    # Reset to [] by extract_metadata at the start of each new turn.
+    security_events: Annotated[List[Dict[str, Any]], operator.add]

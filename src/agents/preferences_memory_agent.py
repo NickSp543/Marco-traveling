@@ -157,9 +157,19 @@ def _update_preferences(state: AgentState, raw_message: str) -> dict:
                 len(extra),
             )
             scorecard.record_memory_poisoning_prevented()
+            from src.services.security_events_buffer import push as _push_ev
+            _push_ev(type="memory_sanitized", key="travel_preferences",
+                     detail="Memory-poisoning write dropped (high-severity injection in preference)",
+                     owasp="AAI006")
             extra = ""
         else:
-            extra = _memory_cyber.sanitize_memory_directive(extra)
+            _sanitized = _memory_cyber.sanitize_memory_directive(extra)
+            if _sanitized != extra:
+                from src.services.security_events_buffer import push as _push_ev
+                _push_ev(type="memory_sanitized", key="travel_preferences",
+                         detail="Preference sanitized before memory write (directive markers removed)",
+                         owasp="AAI006")
+            extra = _sanitized
 
         existing = state.get("travel_preferences", "") or ""
         if extra and extra.lower() not in existing.lower():

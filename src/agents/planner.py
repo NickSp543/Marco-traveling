@@ -414,6 +414,10 @@ async def _run_master_planner_async(state: AgentState) -> dict:
             "budget": {"budget": merged_context.total_budget, "within_budget": False},
             "time_conflicts": [],
         }
+        from src.services.security_events_buffer import drain as _drain_events
+        events = _drain_events()
+        if events:
+            updates["security_events"] = events
         return updates
 
     async with atimed("planner.generate_final_plan"):
@@ -451,6 +455,10 @@ async def _run_master_planner_async(state: AgentState) -> dict:
     # infinite loop (planner always resets to 0, critic always sees attempt 1).
 
     logger.info("Master planner completed final plan. planning_mode=%s", planning_mode)
+    from src.services.security_events_buffer import drain as _drain_events
+    events = _drain_events()
+    if events:
+        updates["security_events"] = events
     return updates
 
 

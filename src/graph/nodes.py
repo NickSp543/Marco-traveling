@@ -67,6 +67,9 @@ def extract_metadata(state: AgentState) -> dict:
         # Task 1.9 (LLM10): reset the per-turn consumption circuit-breaker state.
         "agent_iteration_count": 0,
         "circuit_breaker_tripped": False,
+        # Per-turn security events — reset at the start of each new turn.
+        # Accumulated via operator.add by WebSupervisor / validator / preferences nodes.
+        "security_events": [],
     }
 
     if not messages:
