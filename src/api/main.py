@@ -331,6 +331,19 @@ def resume_session(request: Request, session_id: SessionIdPath, body: ResumeRequ
 
     logger.info(f"RESUME_SESSION: session={session_id} action={body.action}")
 
+    # Policy: EVERY user-entered text passes through validate_message. The plan-
+    # edit feedback on the resume path bypasses the in-graph `validator` node
+    # (Command(resume=...) re-enters at hitl_approval, not at the graph start),
+    # so validate it explicitly here before it reaches the planner / Notes LLM.
+    if body.feedback and body.feedback.strip():
+        from src.agents.validator import validate_message
+        verdict = validate_message(body.feedback, is_hitl=True)
+        if not verdict.approved:
+            logger.info(f"RESUME_SESSION: feedback blocked verdict={verdict.verdict}")
+            # Keep the review card open (hitl=True) so the user can re-enter a
+            # clean edit; the graph is NOT resumed with the rejected feedback.
+            return {"status": "blocked", "reply": verdict.rejection_message, "hitl": True}
+
     try:
         logger.info(f"RESUME_SESSION: Invoking graph with resume command")
         travel_graph.invoke(Command(resume=resume_value), config=config)

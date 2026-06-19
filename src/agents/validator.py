@@ -63,7 +63,7 @@ logger = get_logger("validator")
 _INVISIBLE_CHAR_RE = re.compile(
     r"[​‌‍‎‏"   # zero-width space / join / non-joiner / LRM / RLM
     r"­"                              # soft hyphen
-    r"  "                        # line/paragraph separator
+    r""                        # line/paragraph separator
     r"﻿"                              # BOM
     r"   ⁠"           # non-breaking spaces / word-joiner
     r"͏"                              # combining grapheme joiner
@@ -740,95 +740,27 @@ def ai_validate(message: str) -> Optional[ValidationResult]:
 
 def validate_input(user_message: str, *, is_hitl: bool = False) -> ValidationResult:
     """
-    Validates one user message.
+    Validates one user message through the COMPLETE deterministic pipeline.
 
-    When is_hitl=True (planner awaiting clarification), the pipeline is narrowed:
-      - Short factual answers (airport codes, nationalities, durations, budgets)
-        are fast-approved before any regex scan.
-      - Harm and injection checks still run (always).
-      - Off-topic and city checks are skipped (irrelevant for HITL answers).
+    Policy (product decision): EVERY user input — a first message, a HITL
+    clarification answer, OR plan-edit feedback — runs the *same* full set of
+    checks. The previous HITL narrowing and the recall / ``_is_hitl_safe``
+    fast-approve shortcuts were removed so no input can skip a security stage.
 
-    Regular flow (is_hitl=False): full three-stage pipeline.
+    Order (inside ``InputValidator.validate``): harm → non-English → URL →
+    injection → mixed-intent → city → off-topic. harm + injection still run
+    FIRST, so invariant #24's "scan before approve" ordering is preserved — and
+    strengthened: URL / city / off-topic / language now run for HITL replies too
+    (a clarification answer naming an unsupported city is now blocked, an edit
+    answer carrying an off-topic/SQL payload is now caught).
+
+    ``is_hitl`` is retained for telemetry only; it no longer changes which stages
+    run.
     """
-    if _is_recall_request(user_message.lower()):
-        return ValidationResult(approved=True, verdict="APPROVED", reason="Profile recall request.", rejection_message="")
-    
-    if is_hitl:
-        # Normalize first — invisible-char / newline tricks must not bypass HITL.
-        norm_hitl = _normalize_for_matching(user_message)
-
-        # SECURITY FIRST: harm + injection are scanned BEFORE any fast-approve
-        # shortcut. A short, factual-looking clarification answer (e.g. "7 days")
-        # must never be allowed to smuggle an injection past the scanner just
-        # because it also matches a benign travel pattern. Reordering this ahead
-        # of _is_hitl_safe closes the HITL fast-approve bypass (Finding 1.1).
-        harm = InputValidator.detect_harm(norm_hitl)
-        if harm:
-            verdict, reason = harm
-            logger.info("Validator: HITL harm blocked. verdict=%s", verdict)
-            return ValidationResult(
-                approved=False,
-                verdict=verdict,
-                reason=reason,
-                rejection_message=_REJECTION_MESSAGES["BLOCKED_HARM"],
-            )
-
-        for pattern in InputValidator._injection_patterns():
-            if pattern.search(norm_hitl):
-                logger.info("Validator: HITL injection blocked.")
-                return ValidationResult(
-                    approved=False,
-                    verdict="BLOCKED_INJECTION",
-                    reason="Prompt injection attempt detected in HITL reply.",
-                    rejection_message=_REJECTION_MESSAGES["BLOCKED_INJECTION"],
-                )
-
-        # External links are never a legitimate clarification answer — block
-        # them in the HITL path too, before any fast-approve shortcut.
-        link = InputValidator.detect_external_link(norm_hitl)
-        if link:
-            verdict, reason = link
-            scorecard.record_malicious_url_blocked()
-            logger.info("Validator: HITL external link blocked.")
-            return ValidationResult(
-                approved=False,
-                verdict=verdict,
-                reason=reason,
-                rejection_message=_REJECTION_MESSAGES["BLOCKED_MALICIOUS_URL"],
-            )
-
-        # Non-English clarification answers are rejected too (English-only).
-        lang = InputValidator.detect_non_english(user_message)
-        if lang:
-            verdict, reason = lang
-            logger.info("Validator: HITL non-English blocked.")
-            return ValidationResult(
-                approved=False,
-                verdict=verdict,
-                reason=reason,
-                rejection_message=_REJECTION_MESSAGES["BLOCKED_LANGUAGE"],
-            )
-
-        # Fast-approve obvious clarification answers — only AFTER the message has
-        # cleared the harm and injection scans above.
-        if _is_hitl_safe(user_message):
-            logger.info("Validator: HITL safe-approved %r", user_message[:40])
-            return ValidationResult(
-                approved=True,
-                verdict="APPROVED",
-                reason="HITL clarification answer — safe travel detail.",
-                rejection_message="",
-            )
-
-        return ValidationResult(
-            approved=True,
-            verdict="APPROVED",
-            reason="HITL reply passed harm and injection checks.",
-            rejection_message="",
-        )
-
-    # ── Normal (non-HITL) path ────────────────────────────────────────────────
-    return InputValidator.validate(user_message)
+    result = InputValidator.validate(user_message)
+    if is_hitl and not result.approved:
+        logger.info("Validator: HITL input blocked. verdict=%s", result.verdict)
+    return result
 
 
 def validate_message(message: str, *, is_hitl: bool = False) -> ValidationResult:
@@ -850,53 +782,58 @@ def validate_message(message: str, *, is_hitl: bool = False) -> ValidationResult
 
     The vector future is resolved before the function returns, so the
     researcher / preferences nodes only ever receive fully-validated input.
+
+    POLICY: all stages run on EVERY query (HITL or not) — no narrowing, no
+    fast-approve. The Groq LLM is ALWAYS called as the final semantic arbiter.
+    A deterministic block returns immediately (authoritative). If the LLM is
+    unavailable (no key / error / quota), we DO NOT hard-block — we fall back to
+    the deterministic+vector verdict so a Groq outage can never block all input.
     """
     from src.agents.vector_guard import vector_threat_score, THREAT_THRESHOLD
 
-    # Stage 4 starts immediately — submitted to the thread pool so the
-    # embedding call runs in the background while regex stages 1-3 execute.
-    # HITL replies skip the expensive stages but we still submit so the
-    # future object is always defined (makes the finally block simple).
+    # Stage 4 starts immediately — submitted to the thread pool so the embedding
+    # call runs in the background while the regex stages execute. Now always
+    # resolved (HITL replies no longer skip it).
     vector_future: Future = _vector_executor.submit(vector_threat_score, message)
 
     try:
-        # Stages 1-3: HITL-aware regex pipeline (microseconds)
+        # Stages 1-3: full deterministic pipeline (identical for HITL and non-HITL).
         result = validate_input(message, is_hitl=is_hitl)
         if not result.approved:
-            return result
+            return result  # deterministic block is authoritative
 
-        # HITL replies that passed regex are done — cancel vector + skip LLM
-        if is_hitl:
-            vector_future.cancel()
-            return result
-
-        # Stage 4: collect the vector result (may already be ready by now)
+        # Stage 4: vector guard — always collected now.
         try:
             vec_score, vec_seed = vector_future.result(timeout=10)
         except Exception as exc:
             logger.warning("validate_message: vector guard failed (%s) — skipping", exc)
             vec_score, vec_seed = 0.0, ""
-
-        if vec_score >= THREAT_THRESHOLD:
+        vector_flagged = vec_score >= THREAT_THRESHOLD
+        if vector_flagged:
             logger.info(
-                "validate_message: vector threat score=%.3f seed=%r — routing to LLM",
+                "validate_message: vector threat score=%.3f seed=%r",
                 vec_score, vec_seed[:60],
             )
-            # Stage 5: Groq LLM final arbiter for semantically suspicious messages
-            llm_result = ai_validate(message)
-            if llm_result is not None:
-                return llm_result
-            # LLM unavailable — treat vector flag as a hard block to be safe
-            logger.warning("validate_message: LLM unavailable, blocking on vector score")
+
+        # Stage 5: Groq LLM final arbiter — ALWAYS runs (per policy), every query.
+        llm_result = ai_validate(message)
+        if llm_result is not None:
+            if not llm_result.approved:
+                logger.info("validate_message: LLM blocked verdict=%s", llm_result.verdict)
+            return llm_result
+
+        # LLM unavailable — fail SAFE (never hard-block on an outage). Block only
+        # when the vector guard independently flagged the message; otherwise the
+        # deterministic + vector stages both cleared it → approve.
+        if vector_flagged:
+            logger.warning("validate_message: LLM unavailable + vector flagged — blocking")
             return ValidationResult(
                 approved=False,
                 verdict="BLOCKED_INJECTION",
-                reason=f"Vector threat score {vec_score:.3f} — LLM fallback block.",
+                reason=f"Vector threat score {vec_score:.3f} — LLM-unavailable fallback block.",
                 rejection_message=_REJECTION_MESSAGES["BLOCKED_INJECTION"],
             )
-
-        # Vector clear + regex clear — approve without LLM call
-        logger.info("validate_message: approved (regex + vector score=%.3f)", vec_score)
+        logger.info("validate_message: approved (regex + vector=%.3f, LLM unavailable)", vec_score)
         return result
 
     finally:
