@@ -39,6 +39,7 @@ const CITY_COORDS = {
   tokyo: { lat: 35.6762, lng: 139.6503 },
   paris: { lat: 48.8566, lng: 2.3522 },
   london: { lat: 51.5074, lng: -0.1278 },
+  berlin: { lat: 52.5200, lng: 13.4050 },
   barcelona: { lat: 41.3874, lng: 2.1686 },
 };
 

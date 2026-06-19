@@ -33,6 +33,7 @@ from src.config.city_registry import (
     CITY_BY_AIRPORT as _AIRPORT_TO_CITY,
     CITY_KEYWORDS as _SUPPORTED_CITY_KEYWORDS,
     COUNTRY_ALIASES as _COUNTRY_ALIASES,
+    COUNTRY_BY_AIRPORT as _COUNTRY_BY_AIRPORT,
 )
 from src.graph.state import AgentState
 from src.models.context_enrichment import ContextEnrichmentResult
@@ -115,9 +116,15 @@ def _build_context_from_text(message_text: str, state: AgentState) -> TripContex
     travel_start_date = _extract_travel_start_date(text)
     travel_end_date = _compute_travel_end_date(travel_start_date, duration_days)
 
+    origin_airport = _extract_origin_airport(message_text)
+    # Prefer an explicitly stated origin/passport country; otherwise infer it from
+    # the departure airport so the planner does not re-ask a question the user
+    # already answered ("from London" → United Kingdom, "from TLV" → Israel).
+    origin_country = _extract_origin_country(text) or _infer_origin_country(origin_airport)
+
     return TripContext(
-        origin_airport=_extract_origin_airport(message_text),
-        origin_country=_extract_origin_country(text),
+        origin_airport=origin_airport,
+        origin_country=origin_country,
         destination_city=destination_city,
         destination_country=destination_country,
         duration_days=duration_days,
@@ -235,9 +242,12 @@ def merge_trip_context(
       - Mark the merged context as slm_enriched when enrichment succeeded.
     """
     enriched = enrichment_result.trip_context
+    if enriched is None:
+        return base_context
     merged_data = base_context.model_dump()
 
-    for field_name, enriched_value in enriched.model_dump().items():
+    enriched_dict = enriched if isinstance(enriched, dict) else enriched.model_dump()
+    for field_name, enriched_value in enriched_dict.items():
         if field_name in {"extraction_source", "slm_enriched"}:
             continue
 
@@ -440,6 +450,20 @@ def _extract_origin_country(text: str) -> Optional[str]:
             return canonical
 
     return None
+
+
+def _infer_origin_country(origin_airport: Optional[str]) -> Optional[str]:
+    """
+    Infers the traveler's origin country from a known departure airport code.
+
+    Used only when the user did not state their country/passport explicitly but
+    did give an origin airport (e.g. "from TLV" → Israel). Keeps origin_country —
+    a REQUIRED_TRIP_FIELD — populated so the planner does not raise an
+    unnecessary clarification question.
+    """
+    if not origin_airport:
+        return None
+    return _COUNTRY_BY_AIRPORT.get(origin_airport.upper())
 
 
 # _AIRPORT_TO_CITY is imported directly from city_registry (CITY_BY_AIRPORT)

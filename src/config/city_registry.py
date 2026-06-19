@@ -62,6 +62,27 @@ CITY_BY_AIRPORT: Dict[str, str] = {
     "NRT": "Tokyo",  "HND": "Tokyo",
 }
 
+# ── Airport → origin country ─────────────────────────────────────────────────
+
+# IATA code → canonical origin country. Lets the context enricher infer
+# origin_country (a REQUIRED_TRIP_FIELD) directly from a stated departure
+# airport/city, so the planner does not re-ask "which country are you from?"
+# when the user already gave an origin like "from London" or "from TLV".
+COUNTRY_BY_AIRPORT: Dict[str, str] = {
+    # North America
+    "JFK": "United States", "LGA": "United States", "EWR": "United States",
+    "LAX": "United States", "ORD": "United States", "ATL": "United States",
+    "DFW": "United States", "SFO": "United States", "MIA": "United States",
+    # Europe
+    "LHR": "United Kingdom", "LGW": "United Kingdom",
+    "CDG": "France", "ORY": "France",
+    "TXL": "Germany", "BER": "Germany",
+    # Middle East
+    "TLV": "Israel",
+    # Asia-Pacific
+    "NRT": "Japan", "HND": "Japan",
+}
+
 # ── City → local (destination) currency ──────────────────────────────────────
 
 CURRENCY_BY_CITY: Dict[str, str] = {

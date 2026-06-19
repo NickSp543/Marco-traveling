@@ -28,6 +28,7 @@ class CritiqueResultDict(TypedDict, total=False):
     suggestions: List[str]
     completeness: Dict[str, Any]
     budget: BudgetBreakdownDict
+    time_conflicts: List[str]  # Task 2.4 — advisory schedule conflicts (stored by critic_node, surfaced by API)
 
 
 # ── AgentState ────────────────────────────────────────────────────────────────

@@ -602,12 +602,23 @@ const NODE_LABELS = {
   summarizer:          { Icon: Icons.Pencil,   label: 'Summarizing' },
 };
 
+// Detects when the user already typed a full trip request (vs. just a city name),
+// so the onboarding wizard can forward it verbatim instead of wrapping it in a template.
+const FULL_QUERY_SIGNALS = /(\d+\s*(?:day|days|week|weeks|night|nights)|budget|\$\s*\d|\bfrom\s+[A-Za-z]|\bfor\s+\d+\s+(?:person|people|traveler|travelers|adult|adults)|\btrip\b)/gi;
+function looksLikeFullQuery(text) {
+  const s = (text || '').trim();
+  if (s.length < 18) return false;
+  const matches = s.match(FULL_QUERY_SIGNALS) || [];
+  const unique = new Set(matches.map(m => m.toLowerCase().replace(/\s+/g, ' ')));
+  return unique.size >= 2;
+}
+
 const ONBOARDING_STEPS = [
   {
     key: 'destination',
     question: "Hi! I'm Marco — where would you like to travel?",
-    chips: ['Paris', 'Tokyo', 'New York', 'London'],
-    placeholder: 'Type a city or country...',
+    chips: ['Paris', 'Tokyo', 'New York', 'London', 'Berlin'],
+    placeholder: 'Type a city, or a full request like "5-day trip to Berlin from TLV, $2000"...',
   },
   {
     key: 'duration',
@@ -1250,6 +1261,24 @@ export default function App() {
 
   const advanceOnboarding = (answer) => {
     const step = ONBOARDING_STEPS[obStep];
+    // If the user pastes a complete trip request into the first (destination) step,
+    // recognize it and send it verbatim — don't wrap it in the wizard template.
+    if (step.key === 'destination' && looksLikeFullQuery(answer)) {
+      const userMsg = { role: 'user', content: answer };
+      setObMessages(prev => [...prev, userMsg, { role: 'assistant', content: 'Got it — planning your trip now...' }]);
+      setObStep(ONBOARDING_STEPS.length);
+      const cityMatch = answer.match(/\b(Paris|London|Tokyo|New York|Berlin)\b/i);
+      if (cityMatch) {
+        setSessionNames(prev => {
+          const updated = { ...prev, [activeSession]: cityMatch[0] };
+          persistSessionNames(updated);
+          return updated;
+        });
+      }
+      executeChat(answer.trim());
+      setPrompt('');
+      return;
+    }
     const newData = { ...obData, [step.key]: answer };
     setObData(newData);
     const userMsg = { role: 'user', content: answer };
