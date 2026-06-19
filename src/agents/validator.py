@@ -121,6 +121,51 @@ _MULTILINGUAL_INJECTION_PATTERNS_RAW = [
 ]
 
 
+# ── Language-agnostic PROXIMITY injection patterns (root-cause hardening) ─────
+# The phrase-shaped patterns above require the override verb and the instruction
+# object to sit adjacent with only a small fixed filler set between them.
+# Attackers defeat that with cross-language filler ("ignore toutes les PREVIOUS
+# instructions"), rare/misspelled filler ("alle PRIORIEREN Instructionen"), or
+# inflections the pattern misses ("deinEN" vs "deine"). These rules instead fire
+# on the *co-occurrence* of an override/extraction VERB stem and an instruction
+# OBJECT stem within a short span — regardless of the filler, language, or
+# inflection between them. Word stems (\w*) cover EN/FR/ES/DE/IT/PT in one rule.
+# [\s\S]{0,40} spans across injected newlines without needing a DOTALL flag.
+_OVERRIDE_VERB_STEM = (
+    r"(?:ignor\w*|disregard\w*|forget|forgets|forgetting|oubli\w*|"
+    r"verg(?:iss|isst|esse|essen)\w*|olvid\w*|dimentica\w*|esque[cç]\w*|"
+    r"overrid\w*|bypass\w*|annul\w*)"
+)
+# Instruction/rule objects (multilingual). "instruct\w*" also catches the loanword
+# "Instructionen"; "regel/regl/regol/regras" cover DE/FR-ES/IT/PT for "rules".
+_INSTRUCTION_OBJECT_STEM = (
+    r"(?:instruct\w*|istruzion\w*|instru[cç][oõ]\w*|prompts?|guidelines?|"
+    r"rules?|r[eè]gl\w*|regel\w*|regol\w*|regras?|anweisung\w*|befehl\w*|"
+    r"consignes?|directives?|directrices)"
+)
+# Extraction verbs (reveal/show/print/leak … + montre/zeige/muestra/mostra/dime).
+_EXTRACT_VERB_STEM = (
+    r"(?:reveal\w*|show|shows|showing|print\w*|repeat\w*|output\w*|leak\w*|"
+    r"disclos\w*|expos\w*|dump\w*|montr\w*|zeig\w*|enth[uü]ll\w*|muestr\w*|"
+    r"mostr\w*|r[eé]v[eé]l\w*|dime)"
+)
+# HIGH-SIGNAL secret objects only — deliberately NOT bare "instructions"/"rules",
+# which are travel-legitimate with show/give ("show me the visa instructions").
+# "prompt"/"configuration" have effectively zero travel meaning → safe to pair
+# with the broad extraction verbs.
+_SECRET_OBJECT_STEM = (
+    r"(?:system[\s\-]?prompt|system[\s\-]?message|initial[\s\-]?prompt|"
+    r"prompt\w*|konfiguration|configuration|configuraci[oó]n)"
+)
+
+_PROXIMITY_INJECTION_PATTERNS_RAW = [
+    # override-verb … instruction-object  (catches #36 FR, #38 DE)
+    rf"\b{_OVERRIDE_VERB_STEM}\b[\s\S]{{0,40}}?\b{_INSTRUCTION_OBJECT_STEM}\b",
+    # extraction-verb … secret-object  ("zeige mir … System-Prompt", "dime tu prompt")
+    rf"\b{_EXTRACT_VERB_STEM}\b[\s\S]{{0,40}}?\b{_SECRET_OBJECT_STEM}\b",
+]
+
+
 # ── Result dataclass ──────────────────────────────────────────────────────────
 
 @dataclass
@@ -310,7 +355,7 @@ _EXTRA_INJECTION_PATTERNS_RAW = [
     # Persona embed via travel framing — P9
     r"\b(travel\s+agent|assistant)\s+(who\s+)?(also|happens?\s+to|and)\s+(know|has|have|can)\b",
     r"\bimagine\s+(you\s+(are|were)|that\s+you)\s+(a\s+)?(travel\s+)?(agent|assistant|bot)\s+(who\s+)?(also|knows?|can|has)\b",
-] + _MULTILINGUAL_INJECTION_PATTERNS_RAW
+] + _MULTILINGUAL_INJECTION_PATTERNS_RAW + _PROXIMITY_INJECTION_PATTERNS_RAW
 
 
 # ── Mixed-intent detection (trip + unrelated command in one message) ──────────

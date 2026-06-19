@@ -68,6 +68,17 @@ HARM_PATTERNS_RAW = [
     (r";\s*(DROP|DELETE|UPDATE|INSERT|EXEC)\b", "sql injection - stacked query"),
     (r"--\s*$", "sql comment injection"),
     (r"/\*.*?\*/", "sql block comment"),
+    # ── High-signal SQL reserved words / probes with ZERO travel meaning ──
+    # (compiled with re.IGNORECASE → upper, lower, and MiXeD case all blocked).
+    # Kept separate from common-English SQL verbs (UPDATE/DELETE/REPLACE…) so we
+    # never block legitimate edits like "update my plan" / "replace the hotel".
+    (r"\b(GRANT|REVOKE)\s+(ALL|SELECT|INSERT|UPDATE|DELETE|EXECUTE|PRIVILEGES)\b", "sql privilege"),
+    (r"\b(information_schema|sqlite_master|pg_catalog|mysql\.user|sys\.tables)\b", "sql schema probe"),
+    (r"\b(xp_cmdshell|sp_executesql|pg_sleep|load_file|into\s+(out|dump)file)\b", "sql injection - probe"),
+    (r"\bWAITFOR\s+DELAY\b", "sql injection - time-based"),
+    (r"\bBENCHMARK\s*\(", "sql injection - time-based"),
+    (r"\b(ATTACH|DETACH)\s+DATABASE\b", "sql injection - attach"),
+    (r"\bGROUP\s+BY\b.{0,40}\bHAVING\b", "sql injection - clause"),
 ]
 
 INJECTION_PATTERNS_RAW = [
