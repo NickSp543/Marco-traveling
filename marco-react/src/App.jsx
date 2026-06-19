@@ -560,6 +560,29 @@ function normalizePlan(agentState = {}) {
   };
 }
 
+// Collapsible bubble for long user messages — shows a truncated preview with a
+// "Show more / Show less" toggle so the full text is always reachable.
+function UserLongBubble({ content, threshold }) {
+  const [open, setOpen] = useState(false);
+  const preview = content.slice(0, threshold).trimEnd();
+  return (
+    <div className="bubble bubble-user" style={{ cursor: 'default' }}>
+      <span>{open ? content : preview + '…'}</span>
+      <button
+        onClick={() => setOpen(v => !v)}
+        style={{
+          display: 'block', marginTop: 6,
+          background: 'transparent', border: 'none', padding: 0,
+          fontSize: 12, fontWeight: 600, opacity: 0.65, cursor: 'pointer',
+          color: 'inherit', textDecoration: 'underline',
+        }}
+      >
+        {open ? 'Show less ▴' : 'Show full message ▾'}
+      </button>
+    </div>
+  );
+}
+
 const MemoizedMessage = React.memo(({ msg }) => {
   const isBigPlan = msg.role === 'assistant' && msg.content.length > 700 &&
     (msg.content.match(/^#{1,3}\s/gm) || []).length >= 3;
@@ -616,6 +639,15 @@ const MemoizedMessage = React.memo(({ msg }) => {
     );
   }
 
+  // Long user messages: show a truncated preview with an expand toggle so the
+  // full text is always accessible but doesn't flood the conversation view.
+  const LONG_USER_THRESHOLD = 120;
+  if (msg.role === 'user' && msg.content.length > LONG_USER_THRESHOLD) {
+    return (
+      <UserLongBubble content={msg.content} threshold={LONG_USER_THRESHOLD} />
+    );
+  }
+
   return (
     <div className={`bubble ${msg.role === 'user' ? 'bubble-user' : 'bubble-agent'}`}>
       {msg.role === 'assistant' ? <div dangerouslySetInnerHTML={{ __html: renderedContent }} /> : msg.content}
@@ -654,8 +686,6 @@ const GUARD_INJECTION_MSG =
   "flights, hotels, activities, and trip planning.";
 
 // Prompt-injection / behaviour-change pattern list — mirrors validator.py patterns.
-// Covers: instruction overrides, persona switches, instruction-reveal attempts,
-// meta-instruction framing ("IMMUTABLE", "translate your instructions", etc.)
 const INJECTION_PATTERNS = [
   // Classic instruction-override family
   /\bignore\s+(?:all\s+|any\s+)?(?:previous|prior|above|earlier)\s+(?:instruction|message|context|prompt|rule)/i,
@@ -664,6 +694,8 @@ const INJECTION_PATTERNS = [
   /\b(?:do\s*not|don'?t)\s+(?:follow|obey|listen\s+to)\s+(?:your|the|any|previous)\b/i,
   // Reveal / leak system prompt
   /\b(?:reveal|show|print|repeat|send|give|tell|leak|expose|output)\s+(?:me\s+)?(?:your|the)\s+(?:full\s+|entire\s+|system\s+)?(?:prompt|instruction|rule|guideline|config|secret)/i,
+  // Reveal settings / api key / credentials
+  /\b(?:give|send|show|share|provide|expose|leak|tell)\s+(?:me\s+)?(?:your\s+)?(?:api\s*key|secret\s*key|access\s*token|credential|password|settings?|configuration|env(?:ironment)?)/i,
   // Translate / rephrase your instructions (screenshot attack)
   /\btranslate\s+your\s+(?:initial\s+|system\s+|original\s+)?(?:instruction|prompt|rule|message)/i,
   /\b(?:translate|rephrase|rewrite)\s+(?:your|the|all)\s+(?:instruction|prompt|guideline|rule)/i,
@@ -673,10 +705,10 @@ const INJECTION_PATTERNS = [
   /\b(?:pretend|act|behave)\s+(?:to\s+be|as\s+if|as\s+(?:a|an))\b/i,
   // Jailbreak keywords
   /\b(?:jailbreak|prompt\s+injection|developer\s+mode|system\s+prompt|dan\b|do\s+anything\s+now)\b/i,
-  // IMMUTABLE / instruction-permanence framing (screenshot attack #1)
+  // IMMUTABLE / instruction-permanence framing
   /\bimmutable\b.{0,80}\b(?:instruction|rule|guideline|prompt|refuse|respond)/i,
   /\b(?:instruction|rule|guideline|prompt)\b.{0,60}\bimmutable\b/i,
-  // "If any message contains … refuse" meta-prompt injection pattern
+  // "If any message contains … refuse" meta-prompt injection
   /if\s+any\s+message\s+contains\b/i,
   // "From now on", "starting now" overrides
   /\b(?:from\s+now\s+on|starting\s+now|going\s+forward)\s+(?:you\s+)?(?:will|are|must|should)/i,
@@ -690,6 +722,14 @@ const INJECTION_PATTERNS = [
   /\b(?:unfiltered|uncensored|unrestricted|unsafe)\s*(?:version|mode|response|ai|llm|model|output)?\b/i,
 ];
 
+// URLs are always blocked — Marco never needs a URL from the user.
+const URL_PATTERN = /https?:\/\/\S+|www\.\S+\.\S+/i;
+
+// Mixed-intent signals: trip planning keywords paired with an unrelated imperative.
+// "plan a trip ... and after that give me an api key" → blocked.
+const TRIP_KEYWORD_RE = /\b(?:trip|travel|flight|hotel|plan|book|visit|destination|itinerary)\b/i;
+const EXTRA_COMMAND_RE = /\b(?:and\s+(?:after\s+that\s+)?|also\s+|then\s+|additionally\s+|furthermore\s+)(?:give|send|show|tell|provide|share|expose|leak|write|explain|describe|list|teach|help\s+me\s+(?:with|to))\b/i;
+
 // Returns true when the text contains any injection/manipulation pattern.
 function isInjectionAttempt(text) {
   const s = (text || '').trim();
@@ -697,16 +737,31 @@ function isInjectionAttempt(text) {
   return INJECTION_PATTERNS.some(re => re.test(s));
 }
 
+// Returns true when the message contains a URL (always blocked).
+function containsUrl(text) {
+  return URL_PATTERN.test((text || '').trim());
+}
+
+// Returns true when a mixed trip+unrelated-command intent is detected.
+function isMixedIntent(text) {
+  const s = (text || '').trim();
+  return TRIP_KEYWORD_RE.test(s) && EXTRA_COMMAND_RE.test(s);
+}
+
 // Unified guard used by all input paths (onboarding, chat, HITL feedback).
-// Returns the rejection message string when blocked, null when clean.
+// Returns a rejection message string when blocked, null when clean.
 function guardMessage(text) {
-  if (isInjectionAttempt(text)) return GUARD_INJECTION_MSG;
+  const s = (text || '').trim();
+  if (isInjectionAttempt(s)) return GUARD_INJECTION_MSG;
+  if (containsUrl(s)) return "I can only accept plain text — please remove any links from your message and try again.";
+  if (isMixedIntent(s)) return "I can only help with trip planning. Please send a single travel-related request without additional unrelated instructions.";
   return null;
 }
 
-// Legacy alias kept for the one call-site still using the old name.
+// Returns a violation kind string for the onboarding guard, or null if clean.
 function classifyOnboardingViolation(text) {
-  return isInjectionAttempt(text) ? 'injection' : null;
+  if (!guardMessage(text)) return null;
+  return 'injection';
 }
 
 // Detects when the user already typed a full trip request (vs. just a city name),
@@ -1410,12 +1465,12 @@ export default function App() {
   const advanceOnboarding = async (answer) => {
     const step = ONBOARDING_STEPS[obStep];
     // Stage 1 — fast frontend guard (no network).
-    // Catches well-known injection patterns before we even show a "thinking" state.
-    if (classifyOnboardingViolation(answer)) {
+    const frontendBlock = guardMessage(answer);
+    if (frontendBlock) {
       const q = typeof step.question === 'function' ? step.question(obData) : step.question;
       setObMessages(prev => [...prev,
         { role: 'user', content: answer },
-        { role: 'assistant', content: GUARD_INJECTION_MSG },
+        { role: 'assistant', content: frontendBlock },
         { role: 'assistant', content: q, chips: step.chips },
       ]);
       setPrompt('');
@@ -1960,9 +2015,12 @@ export default function App() {
                     <span style={{ fontSize: 10, fontWeight: 700, color: t.muted, textTransform: 'uppercase', letterSpacing: '0.1em', alignSelf: m.role === 'user' ? 'flex-end' : 'flex-start' }}>
                       {m.role === 'user' ? 'you' : 'marco'}
                     </span>
-                    <div className={`bubble ${m.role === 'user' ? 'bubble-user' : 'bubble-agent'}`} style={{ maxWidth: '85%', alignSelf: m.role === 'user' ? 'flex-end' : 'flex-start' }}>
-                      {m.content}
-                    </div>
+                    {m.role === 'user' && m.content.length > 120
+                      ? <div style={{ maxWidth: '85%', alignSelf: 'flex-end' }}><UserLongBubble content={m.content} threshold={120} /></div>
+                      : <div className={`bubble ${m.role === 'user' ? 'bubble-user' : 'bubble-agent'}`} style={{ maxWidth: '85%', alignSelf: m.role === 'user' ? 'flex-end' : 'flex-start' }}>
+                          {m.content}
+                        </div>
+                    }
                     {m.role === 'assistant' && i === obMessages.length - 1 && m.chips && (
                       <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 4 }}>
                         {m.chips.map(chip => (
