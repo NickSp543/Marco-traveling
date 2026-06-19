@@ -614,3 +614,31 @@ async def update_session_name(session_id: SessionIdPath, data: RenameRequest,
         return {"status": "success", "message": f"Session {session_id} renamed to {new_name}"}
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Update Failed: {str(e)}")
+
+# ── POST /api/validate — frontend security gate ───────────────────────────────
+# Called by the React onboarding wizard and chat input BEFORE a message is sent
+# to the graph. Runs the full validator.py pipeline (regex → vector → LLM).
+# Returns { approved: bool, rejection_message: str | null } — lightweight, fast.
+from pydantic import BaseModel as _BaseModel
+
+class _ValidateRequest(_BaseModel):
+    text: str = ""
+
+@app.post("/api/validate")
+@limiter.limit("60/minute")
+async def api_validate(request: Request, body: _ValidateRequest, _user: str = Depends(current_user)):
+    from src.agents.validator import validate_message
+    text = (body.text or "").strip()
+    if not text:
+        return {"approved": True, "rejection_message": None}
+    if len(text) > 4096:
+        return {"approved": False, "rejection_message": "Input too long."}
+    try:
+        result = validate_message(text, is_hitl=False)
+        return {
+            "approved": result.approved,
+            "rejection_message": None if result.approved else (result.rejection_message or "That message cannot be sent."),
+        }
+    except Exception:
+        # Fail open on validator error — backend graph validator will still run.
+        return {"approved": True, "rejection_message": None}

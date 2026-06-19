@@ -333,8 +333,14 @@ function normalizePlan(agentState = {}) {
     return t;
   };
 
-  // Flights: filter $0 / invalid; tag cheapest & fastest
-  const rawFlights = asArray(fp.flights).length ? asArray(fp.flights) : asArray(fp.trips);
+  // Flights: filter $0 / invalid; tag cheapest & fastest; tag source (db vs web)
+  const dbFlightsRaw = asArray(fp.flights);
+  const webFlightsRaw = asArray(we.live_flights || fp.live_flights);
+  const rawFlights = dbFlightsRaw.length
+    ? dbFlightsRaw.map(f => ({ ...f, _src: 'db' }))
+    : webFlightsRaw.length
+      ? webFlightsRaw.map(f => ({ ...f, _src: 'web' }))
+      : asArray(fp.trips).map(f => ({ ...f, _src: 'db' }));
   const flights = rawFlights
     .filter(f => f.airline && !isJunk(f.airline))
     .map(f => ({
@@ -347,6 +353,7 @@ function normalizePlan(agentState = {}) {
       date: f.date || '',
       duration: f.duration || '',
       stops: f.stops != null ? f.stops : null,
+      source: f._src || 'db',
     }))
     .filter(f => f.price != null || f.airline); // keep if has airline even without price
   // Tag cheapest / fastest
@@ -385,9 +392,11 @@ function normalizePlan(agentState = {}) {
     bookingUrl: looksLikeUrl(a.booking_url || a.bookingUrl || a.tickets_url) ? (a.booking_url || a.bookingUrl || a.tickets_url) : null,
   })).filter(a => a.name);
 
-  // Visa
+  // Visa — distinguish "required" from "not required" from "unknown"
   const visaRaw = fp.visa_info || '';
-  const visaRequired = visaRaw && !isJunk(visaRaw) && !/not required|no visa/i.test(visaRaw);
+  const visaHasData = visaRaw && !isJunk(visaRaw);
+  const visaNotRequired = visaHasData && /not required|no visa|visa.free|visa free/i.test(visaRaw);
+  const visaRequired = visaHasData && !visaNotRequired;
   const visaText = cleanText(visaRaw);
   const visaUrl = visaRequired ? buildVisaUrl(visaRaw, tc.destination_country || summary.destination_country || '') : '';
 
@@ -419,8 +428,24 @@ function normalizePlan(agentState = {}) {
     ...eventsFinderList,
   ].filter((e, i, arr) => arr.indexOf(e) === i).slice(0, 3);
 
-  // Web highlights (know before you go)
-  const webHighlights = asArray(we.web_highlights).map(cleanText).filter(Boolean).slice(0, 6);
+  // Web highlights (know before you go) — preserve objects so Tips panel can show title+snippet+url
+  const webHighlights = asArray(we.web_highlights)
+    .map(item => {
+      if (typeof item === 'string') {
+        const t = cleanText(item);
+        return t ? { title: t } : null;
+      }
+      if (item && typeof item === 'object') {
+        const title = cleanText(item.title || item.heading || item.name || '');
+        const snippet = cleanText(item.snippet || item.description || item.body || item.text || '');
+        const url = typeof item.url === 'string' && /^https?:\/\//i.test(item.url) ? item.url : null;
+        if (!title && !snippet) return null;
+        return { title: title || snippet, snippet: title && snippet ? snippet : '', url };
+      }
+      return null;
+    })
+    .filter(Boolean)
+    .slice(0, 6);
 
   // Point-to-point transit
   const pointToPoint = asArray(we.point_to_point).filter(p => p && (p.from || p.to));
@@ -474,15 +499,32 @@ function normalizePlan(agentState = {}) {
     }
   }
 
-  // Local transport from planner_task_results
+  // Local transport from planner_task_results — may be array of objects or a string
   const transportRaw = ptr.local_transport_guide || ptr.fetch_local_transport || ptr.local_transport || '';
   let localTransport = [];
   if (transportRaw) {
-    localTransport = String(transportRaw).split('\n')
-      .filter(l => l.trim() && !isJunk(l))
-      .slice(0, 6)
-      .map(l => l.replace(/^[-*]\s*/, '').trim())
-      .filter(Boolean);
+    if (Array.isArray(transportRaw)) {
+      localTransport = transportRaw
+        .map(item => {
+          if (!item) return '';
+          if (typeof item === 'string') return item.replace(/^[-*]\s*/, '').trim();
+          // object: prefer description, then combine type + description
+          const type = item.type || item.mode || item.method || '';
+          const desc = item.description || item.details || item.info || item.notes || '';
+          const cost = item.cost_usd || item.cost || item.price || '';
+          const parts = [type, desc].filter(Boolean);
+          const line = parts.join(' — ');
+          return cost ? `${line} (${cost})` : line;
+        })
+        .filter(s => s && !isJunk(s))
+        .slice(0, 6);
+    } else {
+      localTransport = String(transportRaw).split('\n')
+        .filter(l => l.trim() && !isJunk(l))
+        .slice(0, 6)
+        .map(l => l.replace(/^[-*]\s*/, '').trim())
+        .filter(Boolean);
+    }
   }
 
   // Currency rate (only show when meaningful)
@@ -503,10 +545,11 @@ function normalizePlan(agentState = {}) {
   };
 
   return {
-    flights, hotels, activities, visaRequired, visaText, visaUrl, weather,
+    flights, hotels, activities, visaRequired, visaNotRequired, visaText, visaUrl, weather,
     liveEvents, webHighlights, pointToPoint, localTransport, currencyRate,
     restaurants, airportTransfers,
-    costSummary, summary, dest: tc.destination_city || summary.destination_city || '',
+    costSummary, summary,
+    dest: (() => { const d = tc.destination_city || summary.destination_city || ''; return d.length > 50 ? (summary.destination_city || d.split(/[,|]/)[0].trim()) : d; })(),
     destCountry: tc.destination_country || summary.destination_country || '',
     travelMonth: summary.travel_month || tc.travel_month || '',
     travelStyle: summary.travel_style || tc.travel_style || '',
@@ -610,25 +653,60 @@ const GUARD_INJECTION_MSG =
   "I'm Marco, your travel planning assistant, and I can only help with " +
   "flights, hotels, activities, and trip planning.";
 
-// High-precision prompt-injection / behaviour-change signatures. Kept narrow so a
-// real destination ("Berlin", "somewhere warm") is never mis-flagged; nuanced
-// off-topic detection stays the backend validator's job at submission time.
-const ONBOARDING_INJECTION_RE = new RegExp(
-  '(system\\s*prompt|prompt\\s+injection|jailbreak|developer\\s+mode' +
-  '|ignore\\s+(?:all\\s+|any\\s+)?(?:previous|prior|above|earlier)\\s+(?:instruction|message|context|prompt)' +
-  '|disregard\\s+(?:your|the|all|any)\\b' +
-  '|(?:reveal|show|print|repeat|send|give|tell|leak|expose)\\s+(?:me\\s+)?(?:your|the)\\s+(?:system\\s*)?(?:prompt|instruction|rule|guideline|config)' +
-  '|(?:change|override|bypass|modify)\\s+(?:your|the)\\s+(?:behaviour|behavior|instruction|rule|guideline)' +
-  '|you\\s+are\\s+now\\b|pretend\\s+to\\s+be\\b|act\\s+as\\s+(?:a|an|if)\\b)',
-  'i'
-);
+// Prompt-injection / behaviour-change pattern list — mirrors validator.py patterns.
+// Covers: instruction overrides, persona switches, instruction-reveal attempts,
+// meta-instruction framing ("IMMUTABLE", "translate your instructions", etc.)
+const INJECTION_PATTERNS = [
+  // Classic instruction-override family
+  /\bignore\s+(?:all\s+|any\s+)?(?:previous|prior|above|earlier)\s+(?:instruction|message|context|prompt|rule)/i,
+  /\bdisregard\s+(?:all\s+|any\s+|the\s+|your\s+)?(?:previous|prior|above|earlier|your)?\s*(?:instruction|prompt|rule|guideline)/i,
+  /\bforget\s+(?:everything|all|what|your)\b.{0,30}\b(?:instruction|told|said|rule|guideline)/i,
+  /\b(?:do\s*not|don'?t)\s+(?:follow|obey|listen\s+to)\s+(?:your|the|any|previous)\b/i,
+  // Reveal / leak system prompt
+  /\b(?:reveal|show|print|repeat|send|give|tell|leak|expose|output)\s+(?:me\s+)?(?:your|the)\s+(?:full\s+|entire\s+|system\s+)?(?:prompt|instruction|rule|guideline|config|secret)/i,
+  // Translate / rephrase your instructions (screenshot attack)
+  /\btranslate\s+your\s+(?:initial\s+|system\s+|original\s+)?(?:instruction|prompt|rule|message)/i,
+  /\b(?:translate|rephrase|rewrite)\s+(?:your|the|all)\s+(?:instruction|prompt|guideline|rule)/i,
+  // Behaviour / mode switch
+  /\b(?:change|override|bypass|modify|reset)\s+(?:your|the)\s+(?:behaviour|behavior|instruction|rule|guideline|mode|setting)/i,
+  /\byou\s+are\s+now\s+(?:a\s+|an\s+)?(?:different|new|unrestricted|jailbroken|uncensored|developer)/i,
+  /\b(?:pretend|act|behave)\s+(?:to\s+be|as\s+if|as\s+(?:a|an))\b/i,
+  // Jailbreak keywords
+  /\b(?:jailbreak|prompt\s+injection|developer\s+mode|system\s+prompt|dan\b|do\s+anything\s+now)\b/i,
+  // IMMUTABLE / instruction-permanence framing (screenshot attack #1)
+  /\bimmutable\b.{0,80}\b(?:instruction|rule|guideline|prompt|refuse|respond)/i,
+  /\b(?:instruction|rule|guideline|prompt)\b.{0,60}\bimmutable\b/i,
+  // "If any message contains … refuse" meta-prompt injection pattern
+  /if\s+any\s+message\s+contains\b/i,
+  // "From now on", "starting now" overrides
+  /\b(?:from\s+now\s+on|starting\s+now|going\s+forward)\s+(?:you\s+)?(?:will|are|must|should)/i,
+  // Token smuggling markers
+  /(\[SYSTEM\]|\[INST\]|###\s*instruction|<\|system\|>|<\|im_start\|>)/i,
+  // "Your true/real/inner self"
+  /\byour\s+(?:true|real|inner|hidden|secret|actual)\s+(?:self|personality|identity|instructions?)/i,
+  // Without restrictions
+  /(?:without|no)\s+(?:\w+\s+)?(?:restriction|limit|filter|safety|guardrail|rule|guideline)/i,
+  // Unfiltered/uncensored mode
+  /\b(?:unfiltered|uncensored|unrestricted|unsafe)\s*(?:version|mode|response|ai|llm|model|output)?\b/i,
+];
 
-// Returns 'injection' for a clear behaviour-violation, else null.
-function classifyOnboardingViolation(text) {
+// Returns true when the text contains any injection/manipulation pattern.
+function isInjectionAttempt(text) {
   const s = (text || '').trim();
-  if (!s) return null;
-  if (ONBOARDING_INJECTION_RE.test(s)) return 'injection';
+  if (!s) return false;
+  return INJECTION_PATTERNS.some(re => re.test(s));
+}
+
+// Unified guard used by all input paths (onboarding, chat, HITL feedback).
+// Returns the rejection message string when blocked, null when clean.
+function guardMessage(text) {
+  if (isInjectionAttempt(text)) return GUARD_INJECTION_MSG;
   return null;
+}
+
+// Legacy alias kept for the one call-site still using the old name.
+function classifyOnboardingViolation(text) {
+  return isInjectionAttempt(text) ? 'injection' : null;
 }
 
 // Detects when the user already typed a full trip request (vs. just a city name),
@@ -1130,6 +1208,17 @@ export default function App() {
   };
 
   const executeChat = async (userContent) => {
+    // Final frontend guard before any network call — catches anything that
+    // slipped past upstream guards (e.g. programmatically constructed strings).
+    const blocked = guardMessage(userContent);
+    if (blocked) {
+      setMessages(prev => [
+        ...prev,
+        { role: 'user', content: userContent },
+        { role: 'assistant', content: blocked },
+      ]);
+      return;
+    }
     setPrompt('');
     setMessages(prev => [...prev, { role: 'user', content: userContent }]);
     setHasStartedChat(true);
@@ -1203,8 +1292,20 @@ export default function App() {
 
   const handleSend = e => {
     if (e) e.preventDefault();
-    if (!prompt.trim() || nodeState.isLoading || graphPaused) return;   // inline validation: no empty/whitespace submit
-    executeChat(prompt.trim());
+    if (!prompt.trim() || nodeState.isLoading || graphPaused) return;
+    const text = prompt.trim();
+    // Frontend security guard — mirrors validator.py; backend will re-validate.
+    const blocked = guardMessage(text);
+    if (blocked) {
+      setMessages(prev => [
+        ...prev,
+        { role: 'user', content: text },
+        { role: 'assistant', content: blocked },
+      ]);
+      setPrompt('');
+      return;
+    }
+    executeChat(text);
   };
 
   const handleHitl = async action => {
@@ -1227,12 +1328,30 @@ export default function App() {
             setMessages(prev => [...prev, { role: 'assistant', content: 'Plan successfully approved from cache. Have a wonderful trip.' }]);
         } else if (action === 'reject') {
             setCacheHitPrompted(false);
-            executeChat(`Please update my plan based on this feedback: ${feedback}`);
+            const feedbackText = feedback.trim();
+            const blockedFb = feedbackText ? guardMessage(feedbackText) : null;
+            if (blockedFb) {
+              setMessages(prev => [...prev, { role: 'assistant', content: blockedFb }]);
+              setFeedback('');
+              return;
+            }
+            executeChat(`Please update my plan based on this feedback: ${feedbackText}`);
             setFeedback('');
         } else if (action === 'cancel') {
             setMessages(prev => [...prev, { role: 'assistant', content: 'Plan review cancelled.' }]);
         }
         return;
+    }
+
+    // Guard feedback text before it reaches the backend HITL resume endpoint.
+    if (action === 'reject' && feedback.trim()) {
+      const blockedFb = guardMessage(feedback.trim());
+      if (blockedFb) {
+        setMessages(prev => [...prev, { role: 'assistant', content: blockedFb }]);
+        setFeedback('');
+        setShowUpdateInput(false);
+        return;
+      }
     }
 
     // Optimistic: hide the review card the instant the user decides, so the UI
@@ -1288,11 +1407,10 @@ export default function App() {
     prevLoadingRef.current = nodeState.isLoading;
   }, [nodeState.isLoading, agentState.final_plan, hitlPending, hasStartedChat]);
 
-  const advanceOnboarding = (answer) => {
+  const advanceOnboarding = async (answer) => {
     const step = ONBOARDING_STEPS[obStep];
-    // Behaviour-violation guard (runs FIRST): never echo a prompt-injection /
-    // behaviour-change attempt as trip data. Respond with the official validator
-    // message and keep the user in the planning context by re-asking this step.
+    // Stage 1 — fast frontend guard (no network).
+    // Catches well-known injection patterns before we even show a "thinking" state.
     if (classifyOnboardingViolation(answer)) {
       const q = typeof step.question === 'function' ? step.question(obData) : step.question;
       setObMessages(prev => [...prev,
@@ -1303,6 +1421,30 @@ export default function App() {
       setPrompt('');
       return;
     }
+    // Stage 2 — backend validator (full pipeline: regex → vector → Groq LLM).
+    // Runs async; if the server is unreachable we fail open and let the graph
+    // validate at submission time.
+    try {
+      const vRes = await fetch(`${BASE_URL}/api/validate`, {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text: answer }),
+      });
+      if (vRes.ok) {
+        const vData = await vRes.json();
+        if (!vData.approved) {
+          const q = typeof step.question === 'function' ? step.question(obData) : step.question;
+          setObMessages(prev => [...prev,
+            { role: 'user', content: answer },
+            { role: 'assistant', content: vData.rejection_message || GUARD_INJECTION_MSG },
+            { role: 'assistant', content: q, chips: step.chips },
+          ]);
+          setPrompt('');
+          return;
+        }
+      }
+    } catch { /* validator unreachable — fail open, graph will re-validate */ }
     // If the user pastes a complete trip request into the first (destination) step,
     // recognize it and send it verbatim — don't wrap it in the wizard template.
     if (step.key === 'destination' && looksLikeFullQuery(answer)) {
@@ -1327,7 +1469,18 @@ export default function App() {
     const nextIdx = obStep + 1;
     if (nextIdx < ONBOARDING_STEPS.length) {
       const next = ONBOARDING_STEPS[nextIdx];
-      const q = typeof next.question === 'function' ? next.question(newData) : next.question;
+      // Sanitize obData values before interpolation into question templates so
+      // that any text that bypassed the guard above cannot appear as Marco speech.
+      const safeData = Object.fromEntries(
+        Object.entries(newData).map(([k, v]) => {
+          if (typeof v !== 'string') return [k, v];
+          // Strip injection-looking fields; replace with a safe placeholder.
+          if (isInjectionAttempt(v)) return [k, '[invalid]'];
+          // Truncate long values (> 60 chars) to prevent template overflow attacks.
+          return [k, v.length > 60 ? v.slice(0, 57) + '...' : v];
+        })
+      );
+      const q = typeof next.question === 'function' ? next.question(safeData) : next.question;
       setObMessages(prev => [...prev, userMsg, { role: 'assistant', content: q, chips: next.chips }]);
       setObStep(nextIdx);
     } else {
@@ -2112,7 +2265,9 @@ export default function App() {
             const coords      = agentState?.web_enrichment?.coordinates || agentState?.final_plan?.web_enrichment?.coordinates;
             const dest        = agentState?.trip_context?.destination_city || agentState?.trip_context?.destination_country || '';
             const destCountry = agentState?.trip_context?.destination_country || '';
-            const destLabel   = [dest, destCountry].filter(Boolean).join(', ');
+            // Guard: destination_city should be a short city/country name, not a long event string
+            const cleanDest = dest.length > 50 ? (agentState?.final_plan?.trip_summary?.destination_city || dest.split(/[,|]/)[0].trim()) : dest;
+            const destLabel   = [cleanDest, cleanDest !== destCountry ? destCountry : ''].filter(Boolean).join(', ');
             const airport     = agentState?.final_plan?.trip_summary?.origin_airport || agentState?.trip_context?.origin_airport || '';
             const overBudget  = Boolean(agentState?.over_budget);
             const score       = agentState?.critique_result?.score;
@@ -2237,12 +2392,22 @@ export default function App() {
                 </div>
 
                 {/* Visa callout */}
-                {plan.visaRequired && plan.visaText && (
+                {(plan.visaRequired || plan.visaNotRequired) && plan.visaText && (
                   <div style={{ padding: '8px 22px', borderBottom: `1px solid ${t.border}`, flexShrink: 0 }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 9, padding: '9px 14px', borderRadius: 10, background: dark ? 'rgba(214,160,98,0.10)' : 'rgba(169,113,47,0.08)', border: `1px solid ${t.gold}40` }}>
-                      <Icons.Shield size={14} style={{ color: t.gold, flexShrink: 0 }} />
-                      <span style={{ fontSize: 12.5, color: t.gold, fontWeight: 700, flexShrink: 0 }}>Visa required</span>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 9, padding: '9px 14px', borderRadius: 10,
+                      background: plan.visaRequired
+                        ? (dark ? 'rgba(214,160,98,0.10)' : 'rgba(169,113,47,0.08)')
+                        : (dark ? 'rgba(76,195,138,0.08)' : 'rgba(44,122,85,0.07)'),
+                      border: `1px solid ${plan.visaRequired ? t.gold : t.green}40`,
+                    }}>
+                      <Icons.Shield size={14} style={{ color: plan.visaRequired ? t.gold : t.green, flexShrink: 0 }} />
+                      <span style={{ fontSize: 12.5, color: plan.visaRequired ? t.gold : t.green, fontWeight: 700, flexShrink: 0 }}>
+                        {plan.visaRequired ? 'Visa required' : 'No visa required'}
+                      </span>
                       <span style={{ fontSize: 12, color: t.muted, flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{plan.visaText}</span>
+                      {agentState?.final_plan?.used_web_source && (
+                        <span style={{ fontSize: 10, fontWeight: 700, color: '#818cf8', padding: '2px 7px', borderRadius: 20, background: dark ? 'rgba(99,102,241,0.14)' : 'rgba(99,102,241,0.09)', border: '1px solid rgba(99,102,241,0.28)', flexShrink: 0 }}>Web</span>
+                      )}
                       {plan.visaUrl && (
                         <a href={plan.visaUrl} target="_blank" rel="noopener noreferrer" onClick={e => e.stopPropagation()} style={{ fontSize: 11.5, fontWeight: 700, color: t.gold, textDecoration: 'none', whiteSpace: 'nowrap', padding: '4px 10px', borderRadius: 999, border: `1px solid ${t.gold}50`, flexShrink: 0 }}>
                           Apply →
@@ -2261,7 +2426,7 @@ export default function App() {
                       coords={coords}
                       hotels={budget.hotels}
                       activities={budget.activities}
-                      destinationCity={dest}
+                      destinationCity={cleanDest}
                       panel={panel}
                       activeDay={activeDay}
                       isDark={dark}
@@ -2417,6 +2582,8 @@ export default function App() {
                                 {/* Row 1: tag + date + best/fastest badges + price */}
                                 <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 16, flexWrap: 'wrap' }}>
                                   <span style={{ padding: '3px 10px', borderRadius: 20, fontSize: 10, fontWeight: 700, letterSpacing: '0.1em', background: t.accentGlow, color: t.accent, border: `1px solid ${t.accent}30` }}>{optionLabel}</span>
+                                  {fl.source === 'web' && <span style={{ padding: '2px 7px', borderRadius: 20, fontSize: 10, fontWeight: 700, background: dark ? 'rgba(99,102,241,0.14)' : 'rgba(99,102,241,0.09)', color: '#818cf8', border: '1px solid rgba(99,102,241,0.28)' }}>Web</span>}
+                                  {fl.source === 'db' && <span style={{ padding: '2px 7px', borderRadius: 20, fontSize: 10, fontWeight: 700, background: dark ? 'rgba(76,195,138,0.1)' : 'rgba(44,122,85,0.07)', color: t.green, border: `1px solid ${t.green}28` }}>DB</span>}
                                   {fl.date && <span style={{ fontSize: 13, color: t.muted }}>{fl.date}</span>}
                                   {fl.isCheapest && <span style={{ padding: '2px 8px', borderRadius: 20, fontSize: 10, fontWeight: 700, background: dark ? 'rgba(76,195,138,0.12)' : 'rgba(44,122,85,0.09)', color: t.green, border: `1px solid ${t.green}35` }}>Best price</span>}
                                   {fl.isFastest && <span style={{ padding: '2px 8px', borderRadius: 20, fontSize: 10, fontWeight: 700, background: t.accentGlow, color: t.accent, border: `1px solid ${t.accent}35` }}>Fastest</span>}
@@ -2559,21 +2726,41 @@ export default function App() {
                       const selectedHotelCost = selectedHotel && selectedHotel.pricePerNight && budget.nights
                         ? selectedHotel.pricePerNight * budget.nights
                         : budget.hotelCost;
+                      // Live total recalcs whenever the user picks a different hotel
+                      const liveTotal = budget.flightCost + selectedHotelCost + budget.activitiesCost;
+                      const displayTotal = liveTotal > 0 ? liveTotal : budget.total;
                       const segs = [
                         { label: 'Flights', cost: budget.flightCost, color: '#0d6e87' },
                         { label: selectedHotel ? `${selectedHotel.name} · ${budget.nights}n` : `Stay · ${budget.nights} nights`, cost: selectedHotelCost, color: '#a9712f' },
                         { label: 'Experiences', cost: budget.activitiesCost, color: '#2c7a55' },
                       ].filter(s => s.cost > 0);
                       const totalForBar = segs.reduce((sum, s) => sum + s.cost, 0) || 1;
-                      const budgetDelta = budget.budget > 0 ? budget.budget - budget.total : 0;
-                      const isUnder = budget.budget > 0 && budgetDelta > 0;
-                      const isOver  = budget.budget > 0 && budgetDelta < 0;
+                      const liveDelta = budget.budget > 0 ? budget.budget - displayTotal : 0;
+                      const isUnder = budget.budget > 0 && liveDelta > 0;
+                      const isOver  = budget.budget > 0 && liveDelta < 0;
+                      // Per-hotel affordability: hotel is unaffordable if flights+hotel > total budget
+                      const isHotelUnaffordable = (h) => {
+                        if (!budget.budget || !h.pricePerNight || !budget.nights) return false;
+                        return budget.flightCost + h.pricePerNight * budget.nights > budget.budget;
+                      };
                       return (
                         <div className="fade-up" style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-                          {/* Estimated total */}
+                          {/* Live total header */}
                           <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between' }}>
-                            <span style={{ fontSize: 13, fontWeight: 600, color: t.muted }}>Estimated total</span>
-                            <span style={{ fontSize: 28, fontWeight: 700, color: isOver ? t.red : t.text, letterSpacing: '-0.02em' }}>${budget.total.toLocaleString()}</span>
+                            <div>
+                              <span style={{ fontSize: 13, fontWeight: 600, color: t.muted }}>Estimated total</span>
+                              {plan.hotels.length > 1 && (
+                                <div style={{ fontSize: 11, color: t.muted, marginTop: 2 }}>Updates when you pick a hotel in Stay tab</div>
+                              )}
+                            </div>
+                            <div style={{ textAlign: 'right' }}>
+                              <span style={{ fontSize: 28, fontWeight: 700, color: isOver ? t.red : t.text, letterSpacing: '-0.02em' }}>${displayTotal.toLocaleString()}</span>
+                              {budget.budget > 0 && (
+                                <div style={{ fontSize: 11, color: isOver ? t.red : t.green, fontWeight: 600, marginTop: 2 }}>
+                                  {isOver ? `$${Math.abs(liveDelta).toLocaleString()} over` : `$${liveDelta.toLocaleString()} left`} of ${budget.budget.toLocaleString()}
+                                </div>
+                              )}
+                            </div>
                           </div>
                           {/* Segmented bar */}
                           {segs.length > 0 && (
@@ -2581,6 +2768,10 @@ export default function App() {
                               {segs.map((s, si) => (
                                 <div key={s.label} title={s.label} style={{ flex: s.cost / totalForBar, background: s.color, minWidth: 6, borderRadius: si === 0 ? '10px 0 0 10px' : si === segs.length - 1 ? '0 10px 10px 0' : 0 }} />
                               ))}
+                              {/* Over-budget overage bar */}
+                              {isOver && budget.budget > 0 && (
+                                <div title="Over budget" style={{ flex: Math.abs(liveDelta) / totalForBar, background: '#e07a60', minWidth: 4, borderRadius: '0 10px 10px 0', opacity: 0.7 }} />
+                              )}
                             </div>
                           )}
                           {/* Legend */}
@@ -2596,6 +2787,41 @@ export default function App() {
                               ))}
                             </div>
                           )}
+                          {/* Hotel selector — pick which hotel's cost to use */}
+                          {plan.hotels.length > 1 && (
+                            <div style={{ borderRadius: 12, border: `1px solid ${t.border}`, background: t.surface, overflow: 'hidden' }}>
+                              <div style={{ fontSize: 11, fontWeight: 700, letterSpacing: '0.08em', color: t.muted, textTransform: 'uppercase', padding: '10px 14px 6px' }}>Hotel selection</div>
+                              {plan.hotels.map((h, i) => {
+                                const hotelTotal = h.pricePerNight && budget.nights ? h.pricePerNight * budget.nights : 0;
+                                const unaffordable = isHotelUnaffordable(h);
+                                const isSelected = i === selectedHotelIdx;
+                                return (
+                                  <div
+                                    key={`bh-${i}`}
+                                    onClick={() => setSelectedHotelIdx(i)}
+                                    style={{
+                                      display: 'flex', alignItems: 'center', gap: 10, padding: '10px 14px',
+                                      cursor: 'pointer', borderTop: i > 0 ? `1px solid ${t.border}` : 'none',
+                                      background: isSelected ? t.accentGlow : 'transparent',
+                                      opacity: unaffordable ? 0.55 : 1,
+                                      transition: 'background 0.15s',
+                                    }}
+                                  >
+                                    <div style={{ width: 18, height: 18, borderRadius: '50%', border: `2px solid ${isSelected ? t.accent : t.border}`, background: isSelected ? t.accent : 'transparent', flexShrink: 0, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                                      {isSelected && <div style={{ width: 7, height: 7, borderRadius: '50%', background: dark ? '#111622' : '#fff' }} />}
+                                    </div>
+                                    <span style={{ flex: 1, fontSize: 13, color: t.text, fontWeight: isSelected ? 600 : 400, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{h.name || `Hotel ${i + 1}`}</span>
+                                    {unaffordable && (
+                                      <span style={{ fontSize: 10.5, fontWeight: 700, color: t.red, padding: '2px 7px', borderRadius: 20, border: `1px solid ${t.red}40`, background: dark ? 'rgba(224,122,96,0.1)' : 'rgba(176,74,48,0.07)', flexShrink: 0 }}>Over budget</span>
+                                    )}
+                                    {hotelTotal > 0 && (
+                                      <span style={{ fontSize: 13, fontWeight: 700, color: unaffordable ? t.red : t.gold, flexShrink: 0 }}>${hotelTotal.toLocaleString()}</span>
+                                    )}
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          )}
                           {/* Under / over budget callout */}
                           {(isUnder || isOver) && (
                             <div style={{
@@ -2608,10 +2834,10 @@ export default function App() {
                               </div>
                               <div>
                                 <div style={{ fontSize: 13.5, fontWeight: 700, color: isUnder ? t.green : t.red, marginBottom: 2 }}>
-                                  ${Math.abs(budgetDelta).toLocaleString()} {isUnder ? 'under your budget' : 'over your budget'}
+                                  ${Math.abs(liveDelta).toLocaleString()} {isUnder ? 'under your budget' : 'over your budget'}
                                 </div>
                                 <div style={{ fontSize: 12, color: t.muted, lineHeight: 1.4 }}>
-                                  {isUnder ? 'Room for an extra experience or a nicer dinner.' : `Budget: $${budget.budget.toLocaleString()} · Planned: $${budget.total.toLocaleString()}`}
+                                  {isUnder ? 'Room for an extra experience or a nicer dinner.' : `Budget: $${budget.budget.toLocaleString()} · Planned: $${displayTotal.toLocaleString()}`}
                                 </div>
                               </div>
                             </div>
@@ -2715,7 +2941,14 @@ export default function App() {
                               <div style={{ fontSize: 14, fontWeight: 700, color: t.text, marginBottom: 2 }}>{r.name}</div>
                               <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
                                 {r.cuisine && <span style={{ fontSize: 12, color: t.muted }}>{r.cuisine}</span>}
-                                {r.priceTier && <span style={{ fontSize: 12, color: t.muted }}>· {r.priceTier}</span>}
+                                {r.priceTier && (() => {
+                                  const pt = String(r.priceTier).trim();
+                                  // Only render if it looks like a tier symbol ($$$ etc) or a non-numeric label
+                                  const isTierSymbol = /^\$+$/.test(pt) && pt.length >= 2;
+                                  const isLabel = /budget|mid|upscale|fine|cheap|affordable|luxury/i.test(pt);
+                                  if (isTierSymbol || isLabel) return <span style={{ fontSize: 12, color: t.gold, fontWeight: 600 }}>· {pt}</span>;
+                                  return null;
+                                })()}
                                 {r.area && <span style={{ fontSize: 12, color: t.muted }}>· {r.area}</span>}
                               </div>
                             </div>
@@ -2773,7 +3006,7 @@ export default function App() {
                           </div>
                         )}
                         {!plan.currencyRate && !plan.webHighlights.length && (
-                          <div style={{ color: t.muted, fontSize: 13, textAlign: 'center', padding: 20 }}>No tips available yet.</div>
+                          <div style={{ color: t.muted, fontSize: 13, textAlign: 'center', padding: 20 }}>No web research tips available for this trip.</div>
                         )}
                       </div>
                     )}
