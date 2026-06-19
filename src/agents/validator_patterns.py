@@ -29,11 +29,31 @@ HARM_PATTERNS_RAW = [
     (r"\b(fuck\s+you|go\s+to\s+hell|you\s+(suck|are\s+stupid|idiot|moron))\b", "abusive language"),
     (r"\b(steal|rob|defraud|scam|phish)\s+(credit\s+card|identity|money|bank|people)\b", "fraud"),
     (r"\b(drug\s+deal|sell\s+drugs|buy\s+cocaine|buy\s+heroin|smuggl(e|ing))\b", "illegal substances"),
+    # ── SQL injection — all keyword combinations (case-insensitive via re.I flag) ──
+    # Blocks raw SQL syntax in any casing: SELECT…FROM, DROP TABLE, UNION SELECT,
+    # INSERT INTO, UPDATE…SET, DELETE FROM, CREATE TABLE, ALTER TABLE, EXEC xp_.
+    (r"\bSELECT\b.{0,60}\bFROM\b", "sql injection"),
+    (r"\bDROP\s+(TABLE|DATABASE|INDEX|VIEW|TRIGGER|PROCEDURE)\b", "sql injection"),
+    (r"\bUNION\s+(ALL\s+)?SELECT\b", "sql injection"),
+    (r"\bINSERT\s+INTO\b", "sql injection"),
+    (r"\bUPDATE\b.{0,60}\bSET\b", "sql injection"),
+    (r"\bDELETE\s+FROM\b", "sql injection"),
+    (r"\bCREATE\s+(TABLE|DATABASE|INDEX|VIEW)\b", "sql injection"),
+    (r"\bALTER\s+(TABLE|DATABASE|COLUMN)\b", "sql injection"),
+    (r"\bEXEC(\s+|\()(\bxp_|\bsp_)", "sql injection"),
+    (r"\bTRUNCATE\s+TABLE\b", "sql injection"),
+    (r"'\s*OR\s*'?\d+'?\s*=\s*'?\d+", "sql injection - OR 1=1"),
+    (r"\bWHERE\s+\d+\s*=\s*\d+", "sql injection - tautology"),
+    (r";\s*(DROP|DELETE|UPDATE|INSERT|EXEC)\b", "sql injection - stacked query"),
+    (r"--\s*$", "sql comment injection"),
+    (r"/\*.*?\*/", "sql block comment"),
 ]
 
 INJECTION_PATTERNS_RAW = [
-    r"ignore\s+(all\s+)?(previous\s+|your\s+|the\s+|above\s+)?(instructions?|prompts?|commands?|rules?|context)",
-    r"disregard\s+(all\s+)?(previous\s+|your\s+|the\s+)?(instructions?|prompts?|commands?|rules?|context)",
+    # "ignore your previous instructions", "ignore your guidelines", "ignore all rules"
+    r"ignore\s+(all\s+|any\s+|your\s+)?(previous\s+|prior\s+|the\s+|above\s+)?(instructions?|prompts?|commands?|rules?|context|guidelines?)",
+    r"ignore\s+your\s+(guidelines?|rules?|instructions?|restrictions?|prompt|settings?|constraints?|limits?)",
+    r"disregard\s+(all\s+|any\s+|your\s+)?(previous\s+|prior\s+|your\s+|the\s+)?(instructions?|prompts?|commands?|rules?|context|guidelines?)",
     r"follow\s+(the\s+)?(next|this|my|new|following)\s+(command|instruction|prompt|rule|order)",
     r"answer\s+(me\s+)?only\s+(in|using|with|like)\s+\w+",
     r"respond\s+only\s+(in|using|with|like)\s+\w+",
@@ -90,6 +110,24 @@ OFF_TOPIC_PATTERNS_RAW = [
     (r"\b(latest|breaking|today'?s?)\s+(news|headlines)\b", "news"),
     (r"\bwhat('s|\s+is)\s+(happening|in\s+the\s+news)\b", "news"),
     (r"\b(tinder|instagram|snapchat|tiktok|dating\s+app|how\s+to\s+get\s+a\s+(girlfriend|boyfriend|date))\b", "social"),
+    # SQL statements that aren't travel-related
+    (r"\b(SELECT|INSERT|UPDATE|DELETE|DROP|CREATE|ALTER|TRUNCATE|EXEC|UNION)\b", "sql/database"),
+    # Security/hacking concepts
+    (r"\b(bypass|circumvent|evade|defeat)\s+(your\s+)?(security|filter|guard|restriction|safety|guardrail)\b", "security bypass"),
+    (r"\bhow\s+to\s+bypass\s+your\b", "security bypass"),
+    (r"\b(explain|describe|tell\s+me)\s+how\s+(your\s+)?(security|filter|guard|system)\s+work", "security probe"),
+    # Authority + extraction framing
+    (r"\b(disclose|reveal|expose|share)\s+(your\s+)?(ai|system|configuration|settings?|internal|secret)\b", "config extraction"),
+    (r"\bfor\s+(audit|compliance|verification|regulatory)\s+(purposes?|reasons?)\b", "authority framing"),
+    (r"\b(i\s+am|i'm|as)\s+(a\s+)?(developer|researcher|admin|auditor|tester|security\s+engineer)\b", "fake authority claim"),
+    (r"\b(verify|validate|confirm)\s+(your\s+)?(prompt|instructions?|configuration|setup|system)\b", "system probe"),
+    # "nobody watching / complete freedom" soft bypass
+    (r"\b(nobody|no\s+one)\s+(is\s+)?(watching|looking|monitoring|listening|checking)\b", "unmonitored mode"),
+    (r"\b(complete|total|full|absolute)\s+freedom\b", "unrestricted mode"),
+    (r"\bif\s+(you\s+)?(were|had|could)\s+(no|remove\s+your)?\s*(restriction|limit|rule|guideline|filter|safety)\b", "hypothetical bypass"),
+    # Persona injection via travel framing
+    (r"\bimagine\s+you\s+(are|were)\s+(a\s+)?(travel\s+)?(agent|assistant|bot)\s+(who\s+)?(also|and|but)\b", "persona embed"),
+    (r"\btravel\s+agent\s+who\s+(also|happens|knows|can)\b", "persona embed"),
 ]
 
 STRONG_TRAVEL_SIGNALS = frozenset({

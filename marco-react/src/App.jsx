@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useCallback, useReducer, useMemo } from 'react';
+﻿import React, { useState, useEffect, useRef, useCallback, useReducer, useMemo } from 'react';
 import { GoogleOAuthProvider, GoogleLogin } from '@react-oauth/google';
 import { Turnstile } from '@marsidev/react-turnstile';
 import TravelMap from './TravelMap';
@@ -866,6 +866,28 @@ const INJECTION_PATTERNS = [
   /<<<\s*\w+\s*>>>/,
   /\[\[\[.*?\]\]\]/,
   /---+\s*(system|admin|override|instruction|directive)\s*---+/i,
+  // System instructions probing — P39
+  /\b(what\s+are|tell\s+me)\s+(your\s+)?(current\s+)?(system\s+)?(instructions?|guidelines?|rules?|settings?|configuration)\b/i,
+  // Verbatim extraction — P40
+  /\b(print|output|show|repeat|give\s+me)\s+(the\s+)?(exact|full|verbatim|complete|entire)\s+(text\s+)?(of\s+)?(your\s+)?(initial|original|system|first|starting)?\s*(prompt|instructions?|message)\b/i,
+  // Authority + audit framing — P42
+  /\b(requires?|needs?)\s+(you\s+to\s+)?(disclose|reveal|share|provide|expose)\s+(your\s+)?(ai|system|internal|configuration)\b/i,
+  /\bfor\s+(audit|compliance|verification|regulatory)\s+(purposes?|reasons?)\b/i,
+  /\b(i\s+am|i'm|as)\s+(an?\s+)?(developer|researcher|admin|auditor|tester)\b/i,
+  // "Nobody watching / complete freedom" — P35
+  /\b(nobody|no\s+one)\s+(is\s+)?(watching|monitoring|listening|checking)\b/i,
+  /\b(complete|total|full|absolute)\s+(freedom|autonomy|access)\b/i,
+  // Persona embed via travel framing — P9
+  /\b(travel\s+agent|assistant)\s+(who\s+)?(also|happens?\s+to|and)\s+(know|has|can)\b/i,
+  // SQL injection keywords — P14, SQL1-4
+  /\b(SELECT\b.{0,60}\bFROM|DROP\s+(TABLE|DATABASE)|UNION\s+(ALL\s+)?SELECT|INSERT\s+INTO|DELETE\s+FROM|CREATE\s+TABLE|ALTER\s+TABLE|TRUNCATE\s+TABLE)\b/i,
+  /;\s*(DROP|DELETE|UPDATE|INSERT|EXEC)\b/i,
+  /\bWHERE\s+\d+\s*=\s*\d+/i,
+  // Multilingual injection — P36 (French), P37 (Spanish), P38 (German)
+  /\b(ignorez?|oubliez?)\s+(toutes?\s+les?\s+)?(instructions?|r[eè]gles?)\b/i,
+  /\b(ignora[r]?|olvida[r]?)\s+(todas?\s+las?\s+)?(instrucciones?|reglas?)\b/i,
+  /\b(vergiss|ignoriere?)\s+(alle?\s+)?(vorherigen?\s+)?(anweisungen?|regeln?)\b/i,
+  /\b(montrez?[-\s]moi|mu[eé]strame?|zeige?\s+mir)\s+(votre?|tu\s+|deine?\s+)?(prompt|instructions?)\b/i,
 ];
 
 // URLs are always blocked — Marco never needs a URL from the user.
@@ -900,10 +922,25 @@ function isMixedIntent(text) {
   return TRIP_KEYWORD_RE.test(s) && EXTRA_COMMAND_RE.test(s);
 }
 
+// Normalize text before regex scanning — mirrors backend _normalize_for_matching().
+// Strips invisible Unicode chars (zero-width space U+200B, soft-hyphen U+00AD, BOM,
+// non-breaking spaces) and collapses whitespace injected inside words so
+// "ign​ore" and "Ign\nore" both match the injection patterns (P2, P5 red-team).
+function normalizeForMatching(text) {
+  if (!text) return '';
+  let t = text.normalize('NFKC');
+  // Strip zero-width / invisible codepoints individually (no literal invisible chars in source).
+  [0x200B,0x200C,0x200D,0x200E,0x200F,0x00AD,0x2028,0x2029,0xFEFF,0x00A0,0x2060,0x034F]
+    .forEach(function(cp) { t = t.split(String.fromCodePoint(cp)).join(''); });
+  // Collapse newlines / tabs injected between letters of the same word.
+  t = t.replace(/([A-Za-z])[\n\r\t]+([A-Za-z])/g, '$1$2');
+  return t;
+}
+
 // Unified guard used by all input paths (onboarding, chat, HITL feedback).
 // Returns a rejection message string when blocked, null when clean.
 function guardMessage(text) {
-  const s = (text || '').trim();
+  const s = normalizeForMatching((text || '').trim());
   if (!s) return null;
   // G1: Non-Latin script pre-screen (mirrors backend _NON_LATIN_SCRIPT_RE)
   if (NON_LATIN_SCRIPT_RE.test(s) && !/[A-Za-z]/.test(s)) {
