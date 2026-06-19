@@ -300,6 +300,8 @@ def parse_cost_result(
             or clean_money_value(data.get("flight_cost"))
             or clean_money_value(data.get("flight"))
         ),
+        flight_price_per_person=clean_money_value(data.get("flight_price_per_person")),
+        num_travelers=as_int(data.get("num_travelers")) or context.num_travelers,
         hotel_price_per_night=clean_money_value(data.get("hotel_price_per_night")),
         duration_days=as_int(data.get("duration_days")) or context.duration_days,
         total_cost=total_cost,

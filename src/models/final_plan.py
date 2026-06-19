@@ -17,6 +17,7 @@ class TripSummary:
     destination_city: Optional[str] = None
     destination_country: Optional[str] = None
     duration_days: Optional[int] = None
+    num_travelers: Optional[int] = None
     travel_month: Optional[str] = None
     total_budget: Optional[float] = None
     currency: str = "USD"

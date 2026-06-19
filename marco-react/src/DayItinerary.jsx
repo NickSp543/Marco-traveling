@@ -1,149 +1,169 @@
-import { useState, useEffect, useRef } from 'react';
+import { useRef, useEffect } from 'react';
 
-/**
- * Interactive day-by-day itinerary — collapsible accordion (Epic 3).
- *
- * Renders the backend's final_plan.itinerary (a list of day objects with timed
- * items) as an accordion: only the active day's timeline is expanded by default;
- * other days collapse to a high-level summary row (title + stop count) to reduce
- * cognitive overload. Expanding a day fires onDayChange (map reframes to that
- * day); clicking a place row fires onSelectItem (map highlights that pin).
- */
-
-const TYPE_META = {
-  flight:   { emoji: '✈️', color: '#60a5fa', place: false },
-  checkin:  { emoji: '🏨', color: '#f59e0b', place: true },
-  checkout: { emoji: '🛄', color: '#f59e0b', place: true },
-  activity: { emoji: '🎯', color: '#10b981', place: true },
-  event:    { emoji: '🎫', color: '#ec4899', place: true },   // live events (Ticketmaster/DB)
-  meal:     { emoji: '🍽️', color: '#ef4444', place: false },
-  free:     { emoji: '🌿', color: '#8b5cf6', place: false },
+const ICON_PATHS = {
+  plane:    '<path d="M17.8 19.2 16 11l3.5-3.5C21 6 21.5 4 21 3c-1-.5-3 0-4.5 1.5L13 8 4.8 6.2c-.5-.1-.9.2-1.1.6L3 8l6 5.8L7 17l-3-1-1.5 1.5L6 20l2.5 3.5L10 22l-1-3 3.2-2 5.8 6 1.2-.7c.4-.2.7-.6.6-1.1z"/>',
+  bed:      '<path d="M2 4v16"/><path d="M2 8h18a2 2 0 0 1 2 2v10"/><path d="M2 17h20"/><path d="M6 8v9"/>',
+  pin:      '<path d="M20 10c0 6-8 12-8 12s-8-6-8-12a8 8 0 0 1 16 0Z"/><circle cx="12" cy="10" r="3"/>',
+  sparkle:  '<path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3Z"/>',
+  utensils: '<path d="M3 2v7c0 1.1.9 2 2 2a2 2 0 0 0 2-2V2M5 2v20M16 11V2a3 3 0 0 0-3 3v7a2 2 0 0 0 2 2h1v6"/>',
 };
 
-function TimelineItem({ item, idx, last, t, dark, onSelectItem }) {
-  const meta = TYPE_META[item.type] || TYPE_META.free;
-  const clickable = meta.place && onSelectItem;
-  return (
-    <div
-      onClick={clickable ? () => onSelectItem(item) : undefined}
-      style={{
-        display: 'flex', gap: 12, alignItems: 'flex-start',
-        padding: '10px 10px', borderRadius: 10,
-        cursor: clickable ? 'pointer' : 'default', transition: 'background 0.15s',
-      }}
-      onMouseEnter={e => { if (clickable) e.currentTarget.style.background = dark ? 'rgba(255,255,255,0.05)' : 'rgba(0,0,0,0.04)'; }}
-      onMouseLeave={e => { e.currentTarget.style.background = 'transparent'; }}
-    >
-      <div style={{ width: 48, flexShrink: 0, textAlign: 'right', fontSize: 12, fontWeight: 700, color: t.text, paddingTop: 2 }}>
-        {item.time}
-      </div>
-      <div style={{ flexShrink: 0, position: 'relative', display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
-        <div style={{
-          width: 28, height: 28, borderRadius: '50%', display: 'flex', alignItems: 'center', justifyContent: 'center',
-          fontSize: 14, background: `${meta.color}22`, border: `1.5px solid ${meta.color}`,
-        }}>{meta.emoji}</div>
-        {!last && <div style={{ width: 2, flex: 1, minHeight: 18, background: t.border, marginTop: 2 }} />}
-      </div>
-      <div style={{ flex: 1, paddingBottom: 6 }}>
-        <div style={{ fontSize: 14, fontWeight: 600, color: t.text, display: 'flex', alignItems: 'center', gap: 8 }}>
-          {item.title}
-          {clickable && <span style={{ fontSize: 10, color: t.accent, fontWeight: 700 }}>· map</span>}
-        </div>
-        {item.detail && <div style={{ fontSize: 12, color: t.muted, marginTop: 2 }}>{item.detail}</div>}
-        {item.transit && (
-          <div style={{ fontSize: 11, color: meta.color, marginTop: 3, fontWeight: 600 }}>🚇 {item.transit}</div>
-        )}
-      </div>
-    </div>
-  );
+const TYPE_META = {
+  flight:   { iconKey: 'plane',    color: '#0d6e87', isPlace: false },
+  checkin:  { iconKey: 'bed',      color: '#a9712f', isPlace: true  },
+  checkout: { iconKey: 'bed',      color: '#a9712f', isPlace: true  },
+  activity: { iconKey: 'pin',      color: '#2c7a55', isPlace: true  },
+  event:    { iconKey: 'sparkle',  color: '#7a4fb0', isPlace: true  },
+  meal:     { iconKey: 'utensils', color: '#b04a30', isPlace: true  },
+  free:     { iconKey: 'pin',      color: '#2c7a55', isPlace: false },
+};
+
+function asArray(value) {
+  return Array.isArray(value) ? value : [];
 }
 
-export default function DayItinerary({ itinerary = [], t, dark, onSelectItem, onDayChange }) {
-  const [openDay, setOpenDay] = useState(itinerary[0]?.day ?? 1);
+function makeStopId(dayNum, idx) {
+  return `d${String(dayNum)}_i${idx}`;
+}
+
+export default function DayItinerary({
+  itinerary = [], t, dark,
+  activeDay: activeDayProp,
+  onDayChange,
+  onHoverStop, onSelectStop,
+  hoverStop, selectedStop,
+}) {
+  const days = asArray(itinerary);
+  const firstDay = days[0]?.day ?? 1;
+  const activeDay = activeDayProp != null ? activeDayProp : firstDay;
+  const currentDayData = days.find(d => String(d.day) === String(activeDay)) || days[0];
+  const currentItems = asArray(currentDayData?.items);
+
   const onDayChangeRef = useRef(onDayChange);
   useEffect(() => { onDayChangeRef.current = onDayChange; }, [onDayChange]);
 
-  const dayNumbers = itinerary.map(d => d.day);
-  const activeDay = dayNumbers.includes(openDay) ? openDay : (itinerary[0]?.day ?? 1);
-
-  // Keep the map in sync with whichever day is currently expanded.
   useEffect(() => {
-    if (itinerary.length) onDayChangeRef.current?.(activeDay);
-  }, [itinerary, activeDay]);
+    if (activeDayProp == null && days.length) onDayChangeRef.current?.(activeDay);
+  }, [activeDayProp, days, activeDay]);
 
-  if (!itinerary.length) return null;
-
-  const toggleDay = (day) => {
-    const next = day === activeDay ? null : day;       // accordion: collapse if re-clicked
-    setOpenDay(next);
-    if (next != null) onDayChange?.(next);
-  };
+  if (!days.length) return null;
 
   return (
-    <div className="glass fade-up" style={{
-      padding: 20, borderRadius: 16, border: `1px solid ${t.border}`, marginBottom: 24,
-      background: dark ? 'rgba(255,255,255,0.02)' : 'rgba(0,0,0,0.015)',
-    }}>
-      <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 14 }}>
-        <span style={{ fontSize: 18 }}>🗓️</span>
-        <h3 style={{ fontSize: 18, fontWeight: 700, color: t.text, margin: 0 }}>Day-by-Day Plan</h3>
-        <span style={{ marginLeft: 'auto', fontSize: 11, color: t.muted }}>tap a day to expand · tap a stop for the map →</span>
+    <div style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
+
+      {/* Day tabs */}
+      <div style={{ display: 'flex', gap: 4, overflowX: 'auto', padding: '0 0 10px', flexShrink: 0, scrollbarWidth: 'none' }}>
+        {days.map(d => {
+          const active = String(d.day) === String(activeDay);
+          return (
+            <button
+              key={d.day}
+              onClick={() => onDayChange?.(d.day)}
+              style={{
+                padding: '5px 13px', borderRadius: 20, border: 'none', cursor: 'pointer',
+                fontFamily: 'inherit', flexShrink: 0,
+                fontSize: 12.5, fontWeight: active ? 700 : 500,
+                color: active ? t.accent : t.muted,
+                background: active
+                  ? (dark ? 'rgba(66,192,230,0.14)' : 'rgba(13,110,135,0.11)')
+                  : 'transparent',
+                borderBottom: active ? `2px solid ${t.accent}` : '2px solid transparent',
+                transition: 'all 0.15s',
+              }}
+            >
+              Day {d.day}
+            </button>
+          );
+        })}
       </div>
 
-      {/* Accordion — only the active day's timeline is expanded */}
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-        {itinerary.map(d => {
-          const open = d.day === activeDay;
-          const placeCount = (d.items || []).filter(it => (TYPE_META[it.type] || {}).place).length;
+      {/* Active day title */}
+      {currentDayData?.title && (
+        <div style={{
+          fontSize: 19, fontWeight: 600, letterSpacing: '-0.01em',
+          fontFamily: "'Newsreader', Georgia, serif",
+          color: t.text, marginBottom: 14, flexShrink: 0, lineHeight: 1.3,
+        }}>
+          {currentDayData.title}
+        </div>
+      )}
+
+      {/* Timeline */}
+      <div style={{ flex: 1, overflowY: 'auto' }}>
+        {currentItems.map((item, idx) => {
+          const meta = TYPE_META[item.type] || TYPE_META.free;
+          const stopId = makeStopId(activeDay, idx);
+          const isLast = idx === (currentItems.length - 1);
+          const clickable = meta.isPlace;
+          const highlighted = hoverStop === stopId || selectedStop === stopId;
+          const color = meta.color;
+
           return (
-            <div key={d.day} style={{ border: `1px solid ${t.border}`, borderRadius: 12, overflow: 'hidden',
-                                       background: open ? (dark ? 'rgba(255,255,255,0.02)' : 'rgba(0,0,0,0.01)') : 'transparent' }}>
-              {/* Day header / summary (the collapsed high-level view) */}
-              <button
-                onClick={() => toggleDay(d.day)}
-                aria-expanded={open}
-                style={{
-                  width: '100%', display: 'flex', alignItems: 'center', gap: 10, cursor: 'pointer',
-                  padding: '12px 14px', border: 'none', background: 'transparent', textAlign: 'left',
-                  fontFamily: 'inherit',
-                }}
-              >
-                <span style={{
-                  width: 26, height: 26, borderRadius: '50%', flexShrink: 0, fontSize: 12, fontWeight: 800,
+            <div
+              key={stopId}
+              style={{ display: 'flex', alignItems: 'flex-start', cursor: clickable ? 'pointer' : 'default' }}
+              onMouseEnter={() => clickable && onHoverStop?.(stopId)}
+              onMouseLeave={() => clickable && onHoverStop?.(null)}
+              onClick={() => clickable && onSelectStop?.(stopId)}
+            >
+              {/* Time */}
+              <div style={{
+                width: 48, flexShrink: 0, textAlign: 'right', paddingRight: 12, paddingTop: 6,
+                fontSize: 12, fontWeight: 700,
+                color: highlighted ? t.accent : t.muted,
+                lineHeight: 1, transition: 'color 0.15s',
+              }}>
+                {item.time}
+              </div>
+
+              {/* Node + connector */}
+              <div style={{ flexShrink: 0, display: 'flex', flexDirection: 'column', alignItems: 'center', width: 30 }}>
+                <div style={{
+                  width: 30, height: 30, borderRadius: '50%',
+                  background: highlighted ? color : `${color}22`,
+                  border: `${highlighted ? '2' : '1.5'}px solid ${color}`,
                   display: 'flex', alignItems: 'center', justifyContent: 'center',
-                  background: open ? t.accent : (dark ? 'rgba(255,255,255,0.06)' : 'rgba(0,0,0,0.05)'),
-                  color: open ? '#fff' : t.muted,
-                }}>{d.day}</span>
-                <span style={{ flex: 1, minWidth: 0 }}>
-                  <span style={{ display: 'block', fontSize: 13.5, fontWeight: 700, color: t.text, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                    {d.title}
-                  </span>
-                  {!open && (
-                    <span style={{ fontSize: 11.5, color: t.muted }}>
-                      {(d.items || []).length} stop{(d.items || []).length === 1 ? '' : 's'}
-                      {placeCount ? ` · ${placeCount} on map` : ''}
+                  flexShrink: 0, transition: 'all 0.15s',
+                  boxShadow: highlighted ? `0 0 0 4px ${color}33` : 'none',
+                }}>
+                  {/* SVG icon path is hardcoded, not user data. */}
+                  <svg width={13} height={13} viewBox="0 0 24 24" fill="none"
+                    stroke={highlighted ? '#fff' : color}
+                    strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"
+                    dangerouslySetInnerHTML={{ __html: ICON_PATHS[meta.iconKey] }}
+                  />
+                </div>
+                {!isLast && (
+                  <div style={{ width: 2, flex: 1, minHeight: 20, background: t.border, marginTop: 2 }} />
+                )}
+              </div>
+
+              {/* Content */}
+              <div style={{ flex: 1, paddingLeft: 10, paddingTop: 4, paddingBottom: isLast ? 0 : 16 }}>
+                <div style={{
+                  fontSize: 14, fontWeight: 600,
+                  color: highlighted ? t.accent : t.text,
+                  display: 'flex', alignItems: 'center', gap: 6,
+                  transition: 'color 0.15s',
+                }}>
+                  {item.title}
+                  {clickable && (
+                    <span style={{ fontSize: 10, color: t.accent, opacity: highlighted ? 1 : 0.6, fontWeight: 700 }}>
+                      · map
                     </span>
                   )}
-                </span>
-                <span style={{ fontSize: 12, color: t.muted, transform: open ? 'rotate(180deg)' : 'none', transition: 'transform 0.2s' }}>▾</span>
-              </button>
-
-              {/* Expanded timeline */}
-              {open && (
-                <div className="fade-up" style={{ padding: '0 12px 12px' }}>
-                  {(d.items || []).map((item, idx) => (
-                    <TimelineItem
-                      key={idx}
-                      item={item}
-                      idx={idx}
-                      last={idx === d.items.length - 1}
-                      t={t}
-                      dark={dark}
-                      onSelectItem={onSelectItem}
-                    />
-                  ))}
                 </div>
-              )}
+                {item.detail && (
+                  <div style={{ fontSize: 12, color: t.muted, marginTop: 2, lineHeight: 1.5 }}>
+                    {item.detail}
+                  </div>
+                )}
+                {item.transit && (
+                  <div style={{ fontSize: 11, color: meta.color, marginTop: 3, fontWeight: 600 }}>
+                    {item.transit}
+                  </div>
+                )}
+              </div>
             </div>
           );
         })}

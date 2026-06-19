@@ -39,6 +39,9 @@ def _state(text, **overrides):
     ("_extract_total_budget",      "plan a trip to paris",        None),
     ("_extract_num_travelers",     "we are 4 people",             4),
     ("_extract_num_travelers",     "family of 3",                 3),
+    ("_extract_num_travelers",     "for 3 travelers",             3),
+    ("_extract_num_travelers",     "Friends (3)",                 3),
+    ("_extract_num_travelers",     "Group (5+)",                  5),
     ("_extract_num_travelers",     "just me going to paris",      None),
 ])
 def test_individual_extractors(fn_name, text, expected):

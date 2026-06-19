@@ -161,11 +161,14 @@ async def calculate_cost_if_possible(
             logger.info("Cost calculation: no flight data — using 0 as flight cost placeholder.")
             flight_price = 0.0
 
+    num_travelers = max(int(context.num_travelers or 1), 1)
+
     logger.info(
-        "Calculating trip cost. flight_price=%s hotel_price=%s duration_days=%s",
+        "Calculating trip cost. flight_price=%s hotel_price=%s duration_days=%s num_travelers=%s",
         flight_price,
         hotel_price,
         context.duration_days,
+        num_travelers,
     )
 
     return await asyncio.to_thread(
@@ -174,6 +177,7 @@ async def calculate_cost_if_possible(
             "flight_price": flight_price,
             "hotel_price_per_night": hotel_price,
             "duration_days": context.duration_days,
+            "num_travelers": num_travelers,
         },
     )
 

@@ -132,13 +132,15 @@ def calculate_trip_cost(
     flight_price: float,
     hotel_price_per_night: float,
     duration_days: int,
+    num_travelers: int = 1,
     activities_total: Optional[float] = None,
 ) -> str:
     """
     Calculate the total estimated cost of a trip.
-    flight_price: round-trip flight cost in USD (must be >= 0).
+    flight_price: round-trip flight cost per traveler in USD (must be >= 0).
     hotel_price_per_night: hotel cost per night in USD (must be >= 0).
     duration_days: number of nights (must be > 0).
+    num_travelers: number of travelers/passengers (must be >= 1).
     activities_total: optional total cost for activities in USD (must be >= 0).
     Returns a detailed cost breakdown including totals.
     """
@@ -146,6 +148,7 @@ def calculate_trip_cost(
         flight_price = float(flight_price)
         hotel_price_per_night = float(hotel_price_per_night)
         duration_days = int(duration_days)
+        num_travelers = int(num_travelers)
 
         if flight_price < 0:
             return "Error: flight_price must be non-negative."
@@ -153,12 +156,17 @@ def calculate_trip_cost(
             return "Error: hotel_price_per_night must be non-negative."
         if duration_days <= 0:
             return "Error: duration_days must be greater than 0."
+        if num_travelers <= 0:
+            return "Error: num_travelers must be at least 1."
 
+        flight_total = flight_price * num_travelers
         hotel_total = hotel_price_per_night * duration_days
-        grand_total = flight_price + hotel_total
+        grand_total = flight_total + hotel_total
 
         breakdown: dict = {
-            "flight": f"${flight_price:.2f}",
+            "num_travelers": num_travelers,
+            "flight_price_per_person": f"${flight_price:.2f}",
+            "flight": f"${flight_total:.2f} ({num_travelers} travelers × ${flight_price:.2f})",
             "hotel": f"${hotel_total:.2f} ({duration_days} nights × ${hotel_price_per_night:.2f})",
         }
 
