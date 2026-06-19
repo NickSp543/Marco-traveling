@@ -425,7 +425,7 @@ def get_state(session_id: SessionIdPath, _owner: str = Depends(require_session_o
     _PUBLIC_STATE_FIELDS = (
         "messages", "cache_status", "cache_ttl", "cache_matched_query",
         "cache_answer", "planner_task_results", "planner_structured_results",
-        "final_plan", "critique_result", "awaiting_hitl_decision",
+        "final_plan", "critique_result",
         "awaiting_user_clarification", "planner_status", "trip_context",
         "over_budget", "web_enrichment",
     )
@@ -444,6 +444,13 @@ def get_state(session_id: SessionIdPath, _owner: str = Depends(require_session_o
             "suggestions":    critique.get("suggestions", []),
             "time_conflicts": critique.get("time_conflicts", []),  # Task 2.4
         }
+
+    # web_enrichment lives inside final_plan; surface it top-level so the map/UI
+    # (which reads agentState.web_enrichment first) gets coordinates/map_url without
+    # relying on a fallback. Was a ghost field in the allow-list — never populated.
+    _fp = safe_values.get("final_plan")
+    if isinstance(_fp, dict) and isinstance(_fp.get("web_enrichment"), dict):
+        safe_values["web_enrichment"] = _fp["web_enrichment"]
 
     safe_values.setdefault("cache_status", "Cache Miss")
     safe_values.setdefault("cache_ttl",    "Live Feed")

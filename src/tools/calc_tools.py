@@ -127,6 +127,27 @@ _EXCHANGE_RATES: dict = {
 }
 
 
+def to_usd(amount: Optional[float], currency: Optional[str]) -> Optional[float]:
+    """Convert an amount stated in `currency` to USD using the fixed planning rates.
+
+    The trip cost basis is always USD (calculate_trip_cost hardcodes "USD"), but a
+    user's budget may be in any currency ("budget 2000 GBP"). Callers comparing a
+    cost total against a budget MUST normalize the budget through this helper first,
+    otherwise the budget gate compares mismatched units (BUDGET-1 root cause).
+
+    _EXCHANGE_RATES maps currency → units per 1 USD, so USD = amount / rate.
+    Returns the amount unchanged for USD / None / unknown currency (fail-safe).
+    """
+    if amount is None:
+        return None
+    if not currency or currency.upper() == "USD":
+        return float(amount)
+    rate = _EXCHANGE_RATES.get(currency.upper())
+    if not rate:
+        return float(amount)
+    return float(amount) / rate
+
+
 @tool
 def calculate_trip_cost(
     flight_price: float,

@@ -16,6 +16,27 @@ from src.utils.logger import get_logger
 
 logger = get_logger("plan_enricher")
 
+# ── Inbound scrub for the web-fallback path (Invariant #4 parity) ─────────────
+# fill_missing_with_web is the ONE planning-path live-web fetch that runs OUTSIDE
+# WebSupervisor.dispatch(), so it must apply the same Step-6 inbound scrub itself —
+# otherwise raw Tavily content (the highest indirect-injection surface) reaches the
+# Notes LLM / UI un-vetted. scrub_inbound_text is pure regex — no LLM, no network
+# (Invariant #27) — so a lazily-built module singleton is cheap and import-cycle-safe.
+_cyber_singleton = None
+
+
+def _scrub_web_fallback(text: str) -> Optional[str]:
+    """Scrubs a live-web result via CyberAgent. Returns the cleaned text, or None
+    when it must be quarantined (high-severity injection signature) — mirroring
+    WebSupervisor Step 6 / Invariant #28 (drop the whole value, don't redact in place,
+    so attacker prose around a redacted span cannot bleed into merged context)."""
+    global _cyber_singleton
+    if _cyber_singleton is None:
+        from src.agents.cyber_agent import CyberAgent
+        _cyber_singleton = CyberAgent()
+    cleaned, high_severity = _cyber_singleton.scrub_inbound_text(text, key="web_fallback")
+    return None if high_severity else cleaned
+
 
 async def fill_missing_with_web(
     context: TripContext,
@@ -47,8 +68,14 @@ async def fill_missing_with_web(
         try:
             geo_result = await geocode_location.ainvoke({"city": city})
             if geo_result:
-                updated[PlannerTaskType.GEOCODE_LOCATION.value] = geo_result
-                logger.info("Geocode fallback stored for city=%s", city)
+                # Scrub the live geocoder response too (Invariant #4 parity). Real
+                # coordinate JSON is untouched; only injection signatures quarantine.
+                cleaned_geo = _scrub_web_fallback(str(geo_result))
+                if cleaned_geo is not None:
+                    updated[PlannerTaskType.GEOCODE_LOCATION.value] = cleaned_geo
+                    logger.info("Geocode fallback stored for city=%s", city)
+                else:
+                    logger.warning("Geocode fallback quarantined (injection) for city=%s", city)
         except Exception as exc:
             logger.warning("Geocode fallback failed for city=%s: %s", city, exc)
 
@@ -87,8 +114,16 @@ async def fill_missing_with_web(
     pairs = await asyncio.gather(*[_fetch(k, q) for k, q in queries.items()])
     for key, result in pairs:
         if result and not result.startswith("Search Engine"):
-            updated[key] = f"[Web source] {result}"
-            logger.info("Web fallback stored result for key=%s (%d chars)", key, len(result))
+            # Step-6 parity: scrub live web content before it enters task_results
+            # (→ Notes LLM / structured results / UI). Quarantine on injection.
+            cleaned = _scrub_web_fallback(str(result))
+            if cleaned is None:
+                logger.warning(
+                    "Web fallback QUARANTINED (injection signature) for key=%s — dropped", key
+                )
+                continue
+            updated[key] = f"[Web source] {cleaned}"
+            logger.info("Web fallback stored result for key=%s (%d chars)", key, len(cleaned))
 
     return updated
 

@@ -577,19 +577,36 @@ def _cost_total_from_result(cost_result: Optional[str]) -> Optional[float]:
 
 
 def _check_budget_exceeded(context: TripContext, cost_result: Optional[str]) -> bool:
-    """Returns True when the cheapest estimated trip cost exceeds the user's budget."""
+    """Returns True when the cheapest estimated trip cost exceeds the user's budget.
+
+    The cost total is always USD (calculate_trip_cost), so the budget is normalized
+    to USD first — otherwise a non-USD budget (e.g. "2000 GBP") is compared against a
+    USD total and the gate misfires (BUDGET-1).
+    """
     if context.total_budget is None:
         return False
+    from src.tools.calc_tools import to_usd
     total_val = _cost_total_from_result(cost_result)
-    return bool(total_val is not None and total_val > context.total_budget)
+    budget_usd = to_usd(context.total_budget, context.currency)
+    return bool(total_val is not None and budget_usd is not None and total_val > budget_usd)
 
 
 def _build_over_budget_message(context: TripContext, cost_result: Optional[str]) -> str:
     """Builds a clear over-budget message shown instead of the full plan."""
-    budget_str = (
-        f"${context.total_budget:,.0f} {context.currency or 'USD'}"
-        if context.total_budget else "your stated budget"
-    )
+    if context.total_budget:
+        _cur = (context.currency or "USD").upper()
+        if _cur == "USD":
+            budget_str = f"${context.total_budget:,.0f} USD"
+        else:
+            # Non-USD budget: show the user's currency (no "$" prefix) plus the USD
+            # equivalent that the budget comparison actually used (BUDGET-1 display fix).
+            from src.tools.calc_tools import to_usd
+            budget_str = (
+                f"{context.total_budget:,.0f} {_cur} "
+                f"(~${to_usd(context.total_budget, _cur):,.0f} USD)"
+            )
+    else:
+        budget_str = "your stated budget"
     total_str = "—"
     flight_str = ""
     hotel_str = ""

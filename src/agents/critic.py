@@ -363,7 +363,10 @@ def critique_plan(state: Dict[str, Any]) -> CritiqueResult:
     if budget is None:
         budget = trip_ctx.get("total_budget")
     if budget is not None:
-        budget = float(budget)
+        # The cost basis is USD (calculate_trip_cost); normalize a non-USD budget to
+        # USD so the budget gate compares like units (BUDGET-1 — was currency-blind).
+        from src.tools.calc_tools import to_usd
+        budget = to_usd(float(budget), trip_ctx.get("currency"))
 
     duration_days = trip_ctx.get("duration_days")
     num_travelers = int(trip_ctx.get("num_travelers") or state.get("num_travelers") or 1)
