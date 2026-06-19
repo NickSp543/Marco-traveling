@@ -428,6 +428,8 @@ def get_state(session_id: SessionIdPath, _owner: str = Depends(require_session_o
         "final_plan", "critique_result",
         "awaiting_user_clarification", "planner_status", "trip_context",
         "over_budget", "web_enrichment",
+        # LLM10 circuit-breaker signal — safe to expose: bool only, no internals.
+        "circuit_breaker_tripped",
     )
     safe_values = {
         k: jsonable_encoder(raw_values[k])
@@ -642,3 +644,18 @@ async def api_validate(request: Request, body: _ValidateRequest, _user: str = De
     except Exception:
         # Fail open on validator error — backend graph validator will still run.
         return {"approved": True, "rejection_message": None}
+
+# ── GET /api/scorecard — session security telemetry ──────────────────────────
+# Returns the live SecurityScorecard counters for the current process.
+# Authenticated users see the session-scoped threat counts; no session-id param
+# because the scorecard is process-wide (one server = one scorecard instance).
+@app.get("/api/scorecard")
+async def api_scorecard(_user: str = Depends(current_user)):
+    from src.services.security_scorecard import scorecard, _COUNTER_META
+    snap = scorecard.snapshot()
+    # Shape: { counters: [{key, label, owasp, count}], total: int }
+    counters = []
+    for key, count in snap.items():
+        label, owasp = _COUNTER_META.get(key, (key, ""))
+        counters.append({"key": key, "label": label, "owasp": owasp, "count": count})
+    return {"counters": counters, "total": scorecard.total()}

@@ -560,6 +560,91 @@ function normalizePlan(agentState = {}) {
   };
 }
 
+// ── Critic Quality Badge + Full Details Panel ────────────────────────────────
+function CriticBadge({ data, dark, t }) {
+  const [open, setOpen] = useState(false);
+  const col = scoreColor(data.score);
+  const issues = Array.isArray(data.issues) ? data.issues : [];
+  const suggestions = Array.isArray(data.suggestions) ? data.suggestions : [];
+  const conflicts = Array.isArray(data.time_conflicts) ? data.time_conflicts : [];
+  return (
+    <div style={{ alignSelf: 'flex-start' }}>
+      <button
+        onClick={() => setOpen(v => !v)}
+        style={{ padding: '4px 12px', borderRadius: 20, fontSize: 11, fontWeight: 700, background: `${col}15`, color: col, border: `1px solid ${col}40`, cursor: 'pointer' }}
+      >
+        ★ Quality Score: {data.score}/10 {open ? '▴' : '▾'}
+      </button>
+      {open && (
+        <div style={{ marginTop: 8, background: dark ? 'rgba(26,33,47,0.95)' : '#f8fafc', border: `1px solid ${t.border}`, borderRadius: 12, padding: '14px 16px', fontSize: 12, lineHeight: 1.6, color: t.text, maxWidth: 520 }}>
+          {issues.length > 0 && (
+            <div style={{ marginBottom: 10 }}>
+              <div style={{ fontWeight: 700, color: '#f87171', marginBottom: 4 }}>Issues</div>
+              <ul style={{ margin: 0, paddingLeft: 16 }}>{issues.map((iss, i) => <li key={i} style={{ color: t.text }}>{iss}</li>)}</ul>
+            </div>
+          )}
+          {suggestions.length > 0 && (
+            <div style={{ marginBottom: 10 }}>
+              <div style={{ fontWeight: 700, color: '#34d399', marginBottom: 4 }}>Suggestions</div>
+              <ul style={{ margin: 0, paddingLeft: 16 }}>{suggestions.map((s, i) => <li key={i} style={{ color: t.text }}>{s}</li>)}</ul>
+            </div>
+          )}
+          {conflicts.length > 0 && (
+            <div>
+              <div style={{ fontWeight: 700, color: '#fbbf24', marginBottom: 4 }}>Schedule conflicts</div>
+              <ul style={{ margin: 0, paddingLeft: 16 }}>{conflicts.map((c, i) => <li key={i} style={{ color: t.text }}>{typeof c === 'object' ? JSON.stringify(c) : c}</li>)}</ul>
+            </div>
+          )}
+          {issues.length === 0 && suggestions.length === 0 && conflicts.length === 0 && (
+            <span style={{ color: t.muted }}>No issues found — plan looks good.</span>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ── Security Scorecard Panel ─────────────────────────────────────────────────
+// Displays live threat-neutralization counters from /api/scorecard.
+// Rendered as a collapsible overlay; only shown to authenticated users.
+function ScorecardPanel({ data, onClose, dark }) {
+  if (!data) return null;
+  const t = dark
+    ? { bg: 'rgba(10,15,24,0.97)', border: 'rgba(255,255,255,0.1)', text: '#e2e8f0', dim: 'rgba(148,163,184,0.7)', green: '#34d399', accent: '#818cf8' }
+    : { bg: '#fff', border: 'rgba(0,0,0,0.1)', text: '#1e293b', dim: '#64748b', green: '#059669', accent: '#6366f1' };
+  const OWASP_COLORS = { 'LLM01': '#f87171', 'LLM05': '#fb923c', 'LLM06': '#facc15', 'LLM07': '#a78bfa', 'LLM10': '#38bdf8', 'AAI006': '#4ade80', 'ASI02': '#f472b6' };
+  return (
+    <div style={{ position: 'fixed', top: 0, right: 0, bottom: 0, width: 360, background: t.bg, borderLeft: `1px solid ${t.border}`, zIndex: 9999, display: 'flex', flexDirection: 'column', boxShadow: '-8px 0 32px rgba(0,0,0,0.3)' }}>
+      <div style={{ padding: '20px 20px 14px', borderBottom: `1px solid ${t.border}`, display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+        <div>
+          <div style={{ fontWeight: 700, fontSize: 15, color: t.text }}>Security Scorecard</div>
+          <div style={{ fontSize: 12, color: t.dim, marginTop: 2 }}>Threats neutralized this session</div>
+        </div>
+        <button onClick={onClose} style={{ background: 'none', border: 'none', cursor: 'pointer', color: t.dim, fontSize: 20, lineHeight: 1 }}>✕</button>
+      </div>
+      <div style={{ flex: 1, overflowY: 'auto', padding: '12px 20px' }}>
+        {(data.counters || []).map(c => {
+          const owaspKey = (c.owasp || '').split(' ')[0];
+          const owaspColor = OWASP_COLORS[owaspKey] || t.accent;
+          return (
+            <div key={c.key} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '10px 0', borderBottom: `1px solid ${t.border}` }}>
+              <div style={{ flex: 1 }}>
+                <div style={{ fontSize: 13, fontWeight: 500, color: t.text }}>{c.label}</div>
+                <span style={{ fontSize: 10, fontWeight: 700, color: owaspColor, background: `${owaspColor}22`, borderRadius: 4, padding: '1px 6px', marginTop: 3, display: 'inline-block' }}>{c.owasp}</span>
+              </div>
+              <div style={{ fontSize: 20, fontWeight: 800, color: c.count > 0 ? t.green : t.dim, minWidth: 32, textAlign: 'right' }}>{c.count}</div>
+            </div>
+          );
+        })}
+      </div>
+      <div style={{ padding: '14px 20px', borderTop: `1px solid ${t.border}`, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+        <span style={{ fontSize: 13, color: t.dim }}>Total threats blocked</span>
+        <span style={{ fontSize: 22, fontWeight: 800, color: data.total > 0 ? t.green : t.dim }}>{data.total ?? 0}</span>
+      </div>
+    </div>
+  );
+}
+
 // Collapsible bubble for long user messages — shows a truncated preview with a
 // "Show more / Show less" toggle so the full text is always reachable.
 function UserLongBubble({ content, threshold }) {
@@ -1019,6 +1104,11 @@ export default function App() {
   const logsEndRef                            = useRef(null);
   const logEsRef                              = useRef(null);
   const logReconnectRef                       = useRef(null);
+  // Security scorecard — fetched once per session after auth, polled after each plan
+  const [scorecard, setScorecard]             = useState(null);
+  const [scorecardOpen, setScorecardOpen]     = useState(false);
+  // Circuit breaker — surfaced from state field circuit_breaker_tripped
+  const [circuitBreakerTripped, setCircuitBreakerTripped] = useState(false);
   const [hasStartedChat, setHasStartedChat]   = useState(false);
   const [agentState, setAgentState]           = useState({});
   const [activeCard, setActiveCard]           = useState(null);
@@ -1153,6 +1243,13 @@ export default function App() {
       setKpi({ cacheStatus: vals.cache_status || 'Cache Miss', cacheTtl: vals.cache_ttl || 'Live Feed' });
       const cd = vals.critique_result || null;
       setCriticData(cd?.score != null ? cd : null);
+      // Circuit breaker (LLM10) — show banner when plan was partial
+      setCircuitBreakerTripped(!!vals.circuit_breaker_tripped);
+      // Refresh scorecard counters after each state fetch
+      fetch(`${BASE_URL}/api/scorecard`, { credentials: 'include' })
+        .then(r => r.ok ? r.json() : null)
+        .then(d => { if (d) setScorecard(d); })
+        .catch(() => {});
 
       const isGraphPaused = vals._next.length > 0;
       setGraphPaused(isGraphPaused);
@@ -1188,7 +1285,7 @@ export default function App() {
     setActiveSession(newId);
     setMessages([]);
     setFeedback(''); setPrompt(''); setHasStartedChat(false); setShowUpdateInput(false); setCacheHitlResolved(false); setCacheHitPrompted(false); setGraphPaused(false);
-    setAgentState({}); setActiveCard(null); setMapExpanded(false);
+    setAgentState({}); setActiveCard(null); setMapExpanded(false); setCircuitBreakerTripped(false);
     setPanel('overview'); setActiveDay(1); setHoverStop(null); setSelectedStop(null);
     setObStep(0); setObData({});
     setObMessages([{ role: 'assistant', content: ONBOARDING_STEPS[0].question, chips: ONBOARDING_STEPS[0].chips }]);
@@ -1298,7 +1395,24 @@ export default function App() {
       // when TURNSTILE_SECRET/site key is unset). SSE uses a GET, so it rides as a query param.
       const captchaParam = captchaToken ? `&captcha=${encodeURIComponent(captchaToken)}` : '';
       const res = await fetch(`${BASE_URL}/chat/stream/${activeSession}?message=${encodeURIComponent(userContent)}${captchaParam}`, { signal: controller.signal, credentials: 'include' });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      if (!res.ok) {
+        // Translate backend HTTP errors into friendly inline messages.
+        if (res.status === 422) {
+          let detail = 'Your message could not be sent — please check the format and try again.';
+          try { const body = await res.json(); detail = body?.detail?.[0]?.msg || detail; } catch { /* ignore */ }
+          setMessages(prev => [...prev, { role: 'assistant', content: `Input rejected: ${detail}` }]);
+          dispatchNode({ type: 'DONE' }); return;
+        }
+        if (res.status === 429) {
+          setMessages(prev => [...prev, { role: 'assistant', content: "You're sending messages too quickly. Please wait a moment and try again." }]);
+          dispatchNode({ type: 'DONE' }); return;
+        }
+        if (res.status === 401 || res.status === 403) {
+          setMessages(prev => [...prev, { role: 'assistant', content: 'Session expired — please refresh the page and sign in again.' }]);
+          dispatchNode({ type: 'DONE' }); return;
+        }
+        throw new Error(`HTTP ${res.status}`);
+      }
       const reader = res.body.getReader(); const decoder = new TextDecoder(); let buffer = '';
       while (true) {
         const { done, value } = await reader.read();
@@ -1936,6 +2050,21 @@ export default function App() {
                   <Icons.Plus size={12} /> New
                 </button>
 
+                {/* Security scorecard button — shows threat count badge when > 0 */}
+                <button
+                  className="btn btn-ghost"
+                  onClick={() => setScorecardOpen(v => !v)}
+                  title="Security scorecard"
+                  style={{ padding: 7, borderRadius: 8, color: (scorecard?.total ?? 0) > 0 ? '#34d399' : t.muted, position: 'relative' }}
+                >
+                  <Icons.Shield size={15} />
+                  {(scorecard?.total ?? 0) > 0 && (
+                    <span style={{ position: 'absolute', top: 1, right: 1, background: '#34d399', color: '#000', borderRadius: '50%', fontSize: 8, fontWeight: 800, width: 12, height: 12, display: 'flex', alignItems: 'center', justifyContent: 'center', lineHeight: 1 }}>
+                      {scorecard.total > 9 ? '9+' : scorecard.total}
+                    </span>
+                  )}
+                </button>
+
                 {/* Theme toggle */}
                 <button className="btn btn-ghost" onClick={() => setTheme(dark ? 'light' : 'dark')} title={dark ? 'Switch to light' : 'Switch to dark'} style={{ padding: 7, borderRadius: 8, color: t.muted }}>
                   {dark ? <Icons.Sun size={15} /> : <Icons.Moon size={15} />}
@@ -1995,6 +2124,19 @@ export default function App() {
             {/* Messages */}
             <div ref={messagesScrollRef} style={{ flex: 1, overflowY: 'auto', display: 'flex', flexDirection: 'column', padding: '28px 0' }}>
               <div style={{ maxWidth: 720, width: '100%', margin: '0 auto', padding: '0 24px', display: 'flex', flexDirection: 'column', gap: 22 }}>
+
+                {/* Circuit-breaker trip notice (LLM10) */}
+                {circuitBreakerTripped && (
+                  <div className="fade-up" style={{ background: dark ? 'rgba(251,146,60,0.12)' : '#fff7ed', border: '1px solid rgba(251,146,60,0.35)', borderRadius: 12, padding: '12px 16px', display: 'flex', alignItems: 'flex-start', gap: 10 }}>
+                    <span style={{ fontSize: 18, flexShrink: 0 }}>⚠️</span>
+                    <div>
+                      <div style={{ fontWeight: 700, fontSize: 13, color: '#f97316', marginBottom: 2 }}>Partial plan — complexity limit reached</div>
+                      <div style={{ fontSize: 12, color: dark ? '#fed7aa' : '#9a3412', lineHeight: 1.5 }}>
+                        Marco's planning agent hit its iteration budget (LLM10 circuit breaker). The plan above is based on the data gathered so far. Try a simpler query or fewer destinations for a complete plan.
+                      </div>
+                    </div>
+                  </div>
+                )}
 
                 {/* Empty state — welcoming hero above the onboarding pills (Epic 3) */}
                 {!hasStartedChat && messages.length === 0 && (
@@ -2056,11 +2198,7 @@ export default function App() {
                   if (trips.length === 0 && itinerary.length === 0 && hotels.length === 0) return null;
                   return (
                     <div className="fade-up" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-                      {criticData && (
-                        <span style={{ padding: '4px 12px', borderRadius: 20, fontSize: 11, fontWeight: 700, background: `${scoreColor(criticData.score)}15`, color: scoreColor(criticData.score), border: `1px solid ${scoreColor(criticData.score)}40`, alignSelf: 'flex-start' }}>
-                          ★ Quality Score: {criticData.score}/10
-                        </span>
-                      )}
+                      {criticData && <CriticBadge data={criticData} dark={dark} t={t} />}
                       {trips.length > 0 && (
                         <div className="glass" style={{ padding: '18px 22px', cursor: 'pointer', transition: 'all 0.2s ease' }}
                           onClick={() => setActiveCard('fetch_flights')}
@@ -3471,6 +3609,11 @@ export default function App() {
             );
           })}
         </div>
+      )}
+
+      {/* ── Security Scorecard Side Panel ──────────────────────────────── */}
+      {scorecardOpen && scorecard && (
+        <ScorecardPanel data={scorecard} onClose={() => setScorecardOpen(false)} dark={dark} />
       )}
 
       {/* ── Log Overlay ────────────────────────────────────────────────── */}
