@@ -2534,7 +2534,7 @@ export default function App() {
                 {(() => {
                   const coords = agentState?.web_enrichment?.coordinates || agentState?.final_plan?.web_enrichment?.coordinates;
                   const dest = agentState?.trip_context?.destination_city || agentState?.trip_context?.destination_country || '';
-                  if (hasPlan || (!coords && !dest) || (!hasStartedChat && messages.length === 0)) return null;
+                  if (hasPlan || hitlPending || (!coords && !dest) || (!hasStartedChat && messages.length === 0)) return null;
                   const hotels = agentState?.final_plan?.hotels || [];
                   const acts = agentState?.final_plan?.activities || [];
                   const googleUrl = coords
