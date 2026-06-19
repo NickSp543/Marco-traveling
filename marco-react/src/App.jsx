@@ -351,11 +351,16 @@ function normalizePlan(agentState = {}) {
   // Flights: filter $0 / invalid; tag cheapest & fastest; tag source (db vs web)
   const dbFlightsRaw = asArray(fp.flights);
   const webFlightsRaw = asArray(we.live_flights || fp.live_flights);
-  const rawFlights = dbFlightsRaw.length
-    ? dbFlightsRaw.map(f => ({ ...f, _src: 'db' }))
-    : webFlightsRaw.length
-      ? webFlightsRaw.map(f => ({ ...f, _src: 'web' }))
-      : asArray(fp.trips).map(f => ({ ...f, _src: 'db' }));
+  // Web (live SerpAPI) flights are authoritative — tag them 'web'. TransportAgent
+  // also copies live flights into fetch_flights (fp.flights), so drop DB rows that
+  // duplicate a web flight (same airline + price) to avoid showing each one twice.
+  const _fkey = (f) => `${String(f.airline || '').toLowerCase().trim()}|${moneyValue(f.price ?? f.flight_price ?? f.amount)}`;
+  const webKeys = new Set(webFlightsRaw.map(_fkey));
+  const rawFlights = [
+    ...webFlightsRaw.map(f => ({ ...f, _src: 'web' })),
+    ...dbFlightsRaw.filter(f => !webKeys.has(_fkey(f))).map(f => ({ ...f, _src: 'db' })),
+  ];
+  if (!rawFlights.length) asArray(fp.trips).forEach(f => rawFlights.push({ ...f, _src: 'db' }));
   const flights = rawFlights
     .filter(f => f.airline && !isJunk(f.airline))
     .map(f => ({
@@ -442,6 +447,38 @@ function normalizePlan(agentState = {}) {
     ...asArray(we.live_events).filter(e => e && !isJunk(e)),
     ...eventsFinderList,
   ].filter((e, i, arr) => arr.indexOf(e) === i).slice(0, 3);
+
+  // Structured live events for the Events tab. Backend line format (fetch_live_events):
+  //   "Name | @ Venue | 2026-07-12 | from 45 USD"   (venue/price optional)
+  const _dateRe = /\b(\d{4}-\d{2}-\d{2})\b/;
+  const events = [
+    ...asArray(we.live_events),
+    ...eventsFinderList,
+  ]
+    .map(e => (typeof e === 'string' ? e : (e?.name || e?.title || '')))
+    .filter(e => e && !isJunk(e))
+    .filter((e, i, arr) => arr.indexOf(e) === i)
+    .slice(0, 8)
+    .map(line => {
+      const parts = String(line).split('|').map(s => s.trim()).filter(Boolean);
+      const name = parts[0] || '';
+      let venue = '', date = '', price = '';
+      for (const p of parts.slice(1)) {
+        if (p.startsWith('@')) venue = p.replace(/^@\s*/, '');
+        else if (_dateRe.test(p)) date = (p.match(_dateRe) || [])[1] || '';
+        else if (/from|\$|€|£|usd|eur|gbp|jpy/i.test(p)) price = p.replace(/^from\s*/i, '').trim();
+      }
+      return { name, venue: venue || (tc.destination_city || ''), date, price };
+    })
+    .filter(e => e.name);
+
+  // Live breweries / bars for the Food tab (Open Brewery DB → web_enrichment.breweries).
+  const breweries = asArray(we.breweries)
+    .map(b => (typeof b === 'string'
+      ? { name: b, type: '', area: '' }
+      : { name: b.name || '', type: b.type || b.brewery_type || '', area: b.area || b.address || '' }))
+    .filter(b => b.name && !isJunk(b.name))
+    .slice(0, 8);
 
   // Web highlights (know before you go) — preserve objects so Tips panel can show title+snippet+url
   const webHighlights = asArray(we.web_highlights)

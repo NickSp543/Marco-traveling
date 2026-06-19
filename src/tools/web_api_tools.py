@@ -294,7 +294,13 @@ async def fetch_live_events(city: str) -> str:
             min_p = prices.get("min")
             curr = prices.get("currency", "USD")
             price_part = f" | from {min_p} {curr}" if min_p is not None else ""
-            lines.append(f"- {name} | {date}{price_part}")
+            # Venue ("where") — carried as "@ <venue>" so the Events tab can show it.
+            try:
+                venue = (ev.get("_embedded", {}).get("venues", [{}])[0] or {}).get("name", "")
+            except (IndexError, AttributeError, TypeError):
+                venue = ""
+            venue_part = f" | @ {venue}" if venue else ""
+            lines.append(f"- {name}{venue_part} | {date}{price_part}")
 
         return "\n".join(lines) if lines else _MOCK_EVENTS.get(city_lower, f"- No upcoming events in {city_clean}.")
     except Exception as exc:

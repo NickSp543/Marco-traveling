@@ -548,6 +548,46 @@ def _build_final_plan(
                 if l.strip()
             ][:5]
 
+        # Live web flights (SerpAPI, stored as JSON by TransportAgent) — surfaced as
+        # a distinct, "Web"-tagged list for the Flights tab (price/time/stops/book).
+        raw_live_flights = web_results.get("fetch_live_flights", "")
+        if raw_live_flights:
+            try:
+                web_enrichment.live_flights = [
+                    {
+                        "airline":        f.get("airline", ""),
+                        "price":          f.get("price"),
+                        "duration":       f.get("duration", ""),
+                        "departure_time": f.get("departure_time", ""),
+                        "arrival_time":   f.get("arrival_time", ""),
+                        "stops":          f.get("stops", 0),
+                    }
+                    for f in json.loads(raw_live_flights)[:5]
+                    if isinstance(f, dict)
+                ]
+            except (json.JSONDecodeError, TypeError):
+                pass
+
+        # Live breweries / bars (Open Brewery DB, text lines "- Name (type) | area").
+        raw_brew = web_results.get(PlannerTaskType.FETCH_BREWERIES.value, "")
+        if raw_brew:
+            brews = []
+            for line in raw_brew.splitlines():
+                line = line.strip().lstrip("- ").strip()
+                if not line:
+                    continue
+                parts = [p.strip() for p in line.split("|")]
+                name_type = parts[0]
+                area = parts[1] if len(parts) > 1 else ""
+                btype = ""
+                if "(" in name_type and name_type.endswith(")"):
+                    base, _, rest = name_type.partition("(")
+                    btype = rest.rstrip(")").strip()
+                    name_type = base.strip()
+                if name_type:
+                    brews.append({"name": name_type, "type": btype, "area": area})
+            web_enrichment.breweries = brews[:6]
+
         raw_tavily = web_results.get(PlannerTaskType.WEB_RESEARCH_TAVILY.value, "")
         if raw_tavily and not raw_tavily.startswith("Search Engine"):
             web_enrichment.web_highlights = [

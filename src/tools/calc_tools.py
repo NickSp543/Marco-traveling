@@ -82,12 +82,17 @@ def _fetch_live_flights_sync(origin: str, dest_iata: str) -> list:
             # SerpAPI times look like "2026-07-17 08:05" (Task 2.4 time-conflict input).
             dep_time = (flights[0].get("departure_airport") or {}).get("time", "") if flights else ""
             arr_time = (flights[-1].get("arrival_airport") or {}).get("time", "") if flights else ""
+            # Stops = layover count (fallback: legs - 1). 0 → direct/nonstop.
+            stops = len(offer.get("layovers") or [])
+            if not stops and flights:
+                stops = max(0, len(flights) - 1)
             results.append({
                 "airline":        airline,
                 "price":          int(price),
                 "duration":       f"{hrs}h {mins:02d}m",
                 "departure_time": dep_time,
                 "arrival_time":   arr_time,
+                "stops":          stops,
             })
         return results
 

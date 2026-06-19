@@ -99,6 +99,7 @@ class TransportAgent(BaseSubAgent):
                     # engine (Task 2.4); empty string when SerpAPI omits them.
                     "departure_time": f.get("departure_time", ""),
                     "arrival_time":   f.get("arrival_time", ""),
+                    "stops":    f.get("stops", 0),
                     "source":   "Google Flights (live)",
                 }
                 for f in live

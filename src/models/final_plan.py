@@ -68,6 +68,8 @@ class WebEnrichment:
     live_events: List[str] = field(default_factory=list)
     web_highlights: List[str] = field(default_factory=list)
     point_to_point: List[dict] = field(default_factory=list)  # Task 2.5 — transit connections
+    live_flights: List[dict] = field(default_factory=list)    # SerpAPI live flights, tagged "Web" in the UI
+    breweries: List[dict] = field(default_factory=list)       # live Open Brewery DB results for the Food tab
 
 
 @dataclass
