@@ -17,6 +17,21 @@ const BASE_URL = import.meta.env.VITE_API_URL || "http://localhost:8000";
 // widget is not rendered and the backend captcha check is skipped — non-breaking.
 const TURNSTILE_SITE_KEY = import.meta.env.VITE_TURNSTILE_SITE_KEY || "";
 
+// Issue #2 — /logs/stream is admin-only (require_admin). Comma-separated admin
+// emails from marco-react/.env.local. Only these Google accounts open the live-log
+// EventSource; everyone else skips it, so guests/users no longer 403-spam the
+// console. The backend still enforces via the signed `adm` cookie claim.
+const ADMIN_EMAILS = (import.meta.env.VITE_ADMIN_EMAILS || "")
+  .split(",").map(s => s.trim().toLowerCase()).filter(Boolean);
+
+// Step 5 — markers Marco's backend emits when it halts planning (LLM10 circuit
+// breaker), quarantines a sub-agent result, blocks a URL, or rejects an input.
+// A chat message containing any of these gets a distinct security-warning style.
+const SECURITY_FLAG_RE = /\[Agent execution halted|\[Result quarantined|\[BLOCKED MALICIOUS URL\]|isn't in my database yet|I noticed your message contains instructions|I can only help with trip planning|that destination isn't in my database/i;
+function isSecurityFlagged(content) {
+  return typeof content === 'string' && SECURITY_FLAG_RE.test(content);
+}
+
 // --- SVG Icons ---
 const Icons = {
   Send:     ({ size = 16 }) => <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>,
@@ -786,8 +801,21 @@ const MemoizedMessage = React.memo(({ msg }) => {
     );
   }
 
+  // Step 5: a halted/quarantined/blocked backend reply gets a distinct orange
+  // security border + shield header so the user can tell it apart from a normal
+  // plan answer. DOMPurify (renderedContent) is unchanged — styling only.
+  const flagged = msg.role === 'assistant' && isSecurityFlagged(msg.content);
+
   return (
-    <div className={`bubble ${msg.role === 'user' ? 'bubble-user' : 'bubble-agent'}`}>
+    <div
+      className={`bubble ${msg.role === 'user' ? 'bubble-user' : 'bubble-agent'}`}
+      style={flagged ? { border: '1.5px solid #fb923c', background: 'rgba(251,146,60,0.10)' } : undefined}
+    >
+      {flagged && (
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11, fontWeight: 700, color: '#f97316', marginBottom: 6, textTransform: 'uppercase', letterSpacing: '0.05em' }}>
+          <Icons.Shield size={13} /><span>Security notice</span>
+        </div>
+      )}
       {msg.role === 'assistant' ? <div dangerouslySetInnerHTML={{ __html: renderedContent }} /> : msg.content}
     </div>
   );
@@ -1251,6 +1279,10 @@ export default function App() {
   const menuRef   = useRef(null);
   const dark = theme === 'dark';
   const isMobile = vw < 820;
+  // Issue #2 — only an admin (Google account in VITE_ADMIN_EMAILS) may open the
+  // admin-only /logs/stream SSE. Guests/regular users skip it → no 403 spam.
+  const isAdmin = currentUser?.type === 'google' &&
+    ADMIN_EMAILS.includes((currentUser.email || '').toLowerCase());
   const sessionStorageKey = currentUser?.type === 'google' ? `allSessions_${currentUser.sub}` : 'allSessions';
   const sessionNamesKey   = currentUser?.type === 'google' ? `sessionNames_${currentUser.sub}` : 'sessionNames';
   const activeNodeKey = nodeState.active.join('|');
@@ -1291,7 +1323,11 @@ export default function App() {
   ]);
 
   // ── Live log SSE connection (auto-reconnects on drop) ───────────────────
+  // Issue #2: /logs/stream is admin-only (require_admin). Only open the
+  // EventSource for an admin — otherwise the connection 403s and the auto-reconnect
+  // below would retry forever, spamming the console. Non-admins get no stream.
   useEffect(() => {
+    if (!isAdmin) return undefined;
     const connect = () => {
       const es = new EventSource(`${BASE_URL}/logs/stream`, { withCredentials: true });
       logEsRef.current = es;
@@ -1316,7 +1352,7 @@ export default function App() {
       logEsRef.current?.close();
       logEsRef.current = null;
     };
-  }, []);
+  }, [isAdmin]);
 
   useEffect(() => {
     if (logsOpen) logsEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -1520,14 +1556,18 @@ export default function App() {
       const captchaParam = captchaToken ? `&captcha=${encodeURIComponent(captchaToken)}` : '';
       const res = await fetch(`${BASE_URL}/chat/stream/${activeSession}?message=${encodeURIComponent(userContent)}${captchaParam}`, { signal: controller.signal, credentials: 'include' });
       if (!res.ok) {
-        // Translate backend HTTP errors into friendly inline messages.
+        // Translate backend HTTP errors into friendly inline messages + a toast.
         if (res.status === 422) {
+          // Pydantic validation failure (Vector 2) — malformed/oversized payload.
+          showToast('Invalid input. Please check your message.');
           let detail = 'Your message could not be sent — please check the format and try again.';
           try { const body = await res.json(); detail = body?.detail?.[0]?.msg || detail; } catch { /* ignore */ }
           setMessages(prev => [...prev, { role: 'assistant', content: `Input rejected: ${detail}` }]);
           dispatchNode({ type: 'DONE' }); return;
         }
         if (res.status === 429) {
+          // slowapi rate limit / captcha (Vector 4) — too many budget-spending calls.
+          showToast('Rate limit exceeded. Please wait a moment.');
           setMessages(prev => [...prev, { role: 'assistant', content: "You're sending messages too quickly. Please wait a moment and try again." }]);
           dispatchNode({ type: 'DONE' }); return;
         }
@@ -2163,11 +2203,13 @@ export default function App() {
 
               {/* Controls */}
               <div style={{ display: 'flex', alignItems: 'center', gap: 1, flexShrink: 0 }}>
-                {/* Logs */}
-                <button className="btn btn-ghost" onClick={() => setLogsOpen(o => !o)} title="Backend logs" style={{ padding: 7, borderRadius: 8, position: 'relative', color: logsOpen ? '#38bdf8' : t.muted, fontSize: 15 }}>
-                  <Icons.Monitor size={15} />
-                  {logLines.length > 0 && <span style={{ position: 'absolute', top: 5, right: 5, width: 5, height: 5, borderRadius: '50%', background: '#38bdf8' }} />}
-                </button>
+                {/* Logs — admin-only (Issue #2: /logs/stream require_admin) */}
+                {isAdmin && (
+                  <button className="btn btn-ghost" onClick={() => setLogsOpen(o => !o)} title="Backend logs" style={{ padding: 7, borderRadius: 8, position: 'relative', color: logsOpen ? '#38bdf8' : t.muted, fontSize: 15 }}>
+                    <Icons.Monitor size={15} />
+                    {logLines.length > 0 && <span style={{ position: 'absolute', top: 5, right: 5, width: 5, height: 5, borderRadius: '50%', background: '#38bdf8' }} />}
+                  </button>
+                )}
 
                 {/* + New trip */}
                 <button className="btn btn-ghost" onClick={handleNewPlan} title="New trip" style={{ padding: '5px 9px', borderRadius: 8, color: t.muted, fontSize: 12, fontWeight: 700, gap: 4 }}>

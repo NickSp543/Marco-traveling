@@ -2,7 +2,28 @@
 Regex patterns and keyword sets for the hardcoded input validator.
 """
 
+from src.config.city_registry import AIRPORT_BY_CITY, CITY_BY_AIRPORT
+
 SUPPORTED_CITIES = frozenset({"paris", "london", "tokyo", "new york", "berlin"})
+
+# ── Origin / departure handling ──────────────────────────────────────────────
+# A city that follows one of these markers is the user's ORIGIN (departure
+# point), NOT the destination. An unsupported origin like "from Tel Aviv" /
+# "departing Tel Aviv" must never be rejected as an unsupported *destination*.
+ORIGIN_MARKERS = (
+    "from", "out of", "departing", "departure", "depart",
+    "leaving", "starting in", "starting from", "based in", "origin",
+)
+
+# Cities/airports that exist in the DB city_registry as valid ORIGIN points
+# (e.g. Tel Aviv / TLV). These are legitimate departure points and are never
+# rejected as unsupported destinations. Sourced from the DB so adding an origin
+# airport in city_registry.py automatically whitelists it here — "accept
+# city/airport from the DB and only those".
+VALID_ORIGIN_CITIES = frozenset(
+    {c.lower() for c in CITY_BY_AIRPORT.values()}
+    | {c.lower() for c in AIRPORT_BY_CITY.keys()}
+)
 
 KNOWN_UNSUPPORTED_CITIES = frozenset({
     "rome", "madrid", "amsterdam", "dubai", "bangkok", "sydney",

@@ -37,9 +37,11 @@ from src.agents.validator_patterns import (
     INJECTION_PATTERNS_RAW,
     KNOWN_UNSUPPORTED_CITIES,
     OFF_TOPIC_PATTERNS_RAW,
+    ORIGIN_MARKERS,
     STRONG_TRAVEL_SIGNALS,
     SUPPORTED_CITIES,
     TRAVEL_KEYWORDS,
+    VALID_ORIGIN_CITIES,
     VISA_COUNTRY_NAMES,
 )
 from src.prompts.loader import get_prompt
@@ -336,6 +338,8 @@ class InputValidator:
 
     SUPPORTED_CITIES = SUPPORTED_CITIES
     KNOWN_UNSUPPORTED_CITIES = KNOWN_UNSUPPORTED_CITIES
+    _ORIGIN_MARKERS = ORIGIN_MARKERS
+    _VALID_ORIGIN_CITIES = VALID_ORIGIN_CITIES
 
     _HARM_PATTERNS_RAW = HARM_PATTERNS_RAW
     _INJECTION_PATTERNS_RAW = INJECTION_PATTERNS_RAW + _EXTRA_INJECTION_PATTERNS_RAW
@@ -563,16 +567,47 @@ class InputValidator:
         return None
 
     @classmethod
+    def _appears_only_as_origin(cls, msg_lower: str, city: str) -> bool:
+        """True when EVERY mention of `city` is immediately preceded by an
+        origin marker (so the city is a departure point, never the destination).
+
+        Lets "plan a trip from Tel Aviv" through while still blocking
+        "plan a trip to Tel Aviv". Returns False if the city is absent.
+        """
+        start, seen = 0, False
+        while True:
+            idx = msg_lower.find(city, start)
+            if idx == -1:
+                break
+            seen = True
+            prefix = msg_lower[max(0, idx - 24):idx]
+            if not any(marker in prefix for marker in cls._ORIGIN_MARKERS):
+                return False  # at least one mention is NOT origin-marked
+            start = idx + len(city)
+        return seen
+
+    @classmethod
     def _detect_city(cls, msg_lower: str) -> Optional[str]:
+        # A supported destination anywhere → approve.
         for city in cls.SUPPORTED_CITIES:
             if city in msg_lower:
                 return city
+        # A visa COUNTRY name (not a city) → defer to later stages, don't block.
         for country in cls._VISA_COUNTRY_NAMES:
             if country in msg_lower:
                 return None
+        # An unsupported city name present — block ONLY when it is the
+        # DESTINATION. A city that is a valid DB origin (e.g. Tel Aviv/TLV) or
+        # that appears solely as an ORIGIN ("from Tel Aviv") is a legitimate
+        # departure point, never an unsupported-destination rejection.
         for city in cls.KNOWN_UNSUPPORTED_CITIES:
-            if city in msg_lower:
-                return city
+            if city not in msg_lower:
+                continue
+            if city in cls._VALID_ORIGIN_CITIES and cls._appears_only_as_origin(msg_lower, city):
+                continue
+            if cls._appears_only_as_origin(msg_lower, city):
+                continue
+            return city
         return None
 
 
