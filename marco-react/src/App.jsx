@@ -599,7 +599,7 @@ function normalizePlan(agentState = {}) {
   return {
     flights, hotels, activities, visaRequired, visaNotRequired, visaText, visaUrl, weather,
     liveEvents, webHighlights, pointToPoint, localTransport, currencyRate,
-    restaurants, airportTransfers,
+    restaurants, airportTransfers, breweries, events,
     costSummary, summary,
     dest: (() => { const d = tc.destination_city || summary.destination_city || ''; return d.length > 50 ? (summary.destination_city || d.split(/[,|]/)[0].trim()) : d; })(),
     destCountry: tc.destination_country || summary.destination_country || '',
@@ -2722,6 +2722,7 @@ export default function App() {
               { key: 'budget',       label: 'Budget',          Icon: Icons.Wallet   },
               { key: 'around',       label: 'Getting around',  Icon: Icons.Train    },
               { key: 'restaurants',  label: 'Food',            Icon: Icons.Fork     },
+              { key: 'events',       label: 'Events',          Icon: Icons.Sparkle  },
               { key: 'tips',         label: 'Tips',            Icon: Icons.Globe    },
             ];
             const hotel0 = budget.hotels[0];
@@ -3389,6 +3390,70 @@ export default function App() {
                               {r.bookingUrl && (
                                 <a href={r.bookingUrl} target="_blank" rel="noopener noreferrer" onClick={e => e.stopPropagation()} style={{ fontSize: 11.5, color: '#fff', textDecoration: 'none', fontWeight: 700, padding: '5px 12px', borderRadius: 999, background: t.accent, whiteSpace: 'nowrap' }}>Reserve</a>
                               )}
+                            </div>
+                          </div>
+                        ))}
+
+                        {/* Live breweries & bars (Open Brewery DB) */}
+                        {plan.breweries && plan.breweries.length > 0 && (
+                          <>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 8, marginBottom: 2 }}>
+                              <span style={{ fontSize: 13, fontWeight: 700, color: t.text }}>🍺 Breweries & bars</span>
+                              <span style={{ padding: '2px 7px', borderRadius: 20, fontSize: 9.5, fontWeight: 700, background: dark ? 'rgba(99,102,241,0.14)' : 'rgba(99,102,241,0.09)', color: '#818cf8', border: '1px solid rgba(99,102,241,0.28)' }}>LIVE</span>
+                            </div>
+                            {plan.breweries.map((b, i) => (
+                              <div key={`brew-${i}`} style={{
+                                padding: '12px 16px', borderRadius: 14, border: `1px solid ${t.border}`, background: t.surface,
+                                display: 'flex', alignItems: 'center', gap: 14, transition: 'border-color 0.12s',
+                              }}
+                              onMouseEnter={e => { e.currentTarget.style.borderColor = t.accent; }}
+                              onMouseLeave={e => { e.currentTarget.style.borderColor = t.border; }}
+                              >
+                                <div style={{ width: 40, height: 40, borderRadius: 10, background: dark ? 'rgba(180,140,40,0.18)' : 'rgba(180,140,40,0.10)', color: t.gold, display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0, fontSize: 18 }}>🍺</div>
+                                <div style={{ flex: 1, minWidth: 0 }}>
+                                  <div style={{ fontSize: 14, fontWeight: 700, color: t.text, marginBottom: 2 }}>{b.name}</div>
+                                  <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+                                    {b.type && <span style={{ fontSize: 10.5, fontWeight: 700, textTransform: 'capitalize', color: t.gold, background: t.goldSoft, borderRadius: 20, padding: '2px 8px' }}>{b.type}</span>}
+                                    {b.area && <span style={{ fontSize: 12, color: t.muted }}>{b.area}</span>}
+                                  </div>
+                                </div>
+                                <a href={`https://www.google.com/maps/search/${encodeURIComponent(`${b.name} ${b.area || plan.dest || ''}`)}`} target="_blank" rel="noopener noreferrer" style={{ fontSize: 11.5, color: '#fff', textDecoration: 'none', fontWeight: 700, padding: '5px 12px', borderRadius: 999, background: t.accent, whiteSpace: 'nowrap', flexShrink: 0 }}>Map →</a>
+                              </div>
+                            ))}
+                          </>
+                        )}
+                      </div>
+                    )}
+
+                    {/* EVENTS — live, currently-running events (Ticketmaster) */}
+                    {panel === 'events' && (
+                      <div className="fade-up" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                        {!plan.events || !plan.events.length ? (
+                          <div style={{ color: t.muted, fontSize: 13, textAlign: 'center', padding: 20 }}>No live events found for these dates.</div>
+                        ) : plan.events.map((ev, i) => (
+                          <div key={`ev-${i}`} style={{
+                            padding: '14px 16px', borderRadius: 14, border: `1px solid ${t.border}`, background: t.surface,
+                            display: 'flex', alignItems: 'flex-start', gap: 14, transition: 'border-color 0.12s',
+                          }}
+                          onMouseEnter={e => { e.currentTarget.style.borderColor = t.accent; }}
+                          onMouseLeave={e => { e.currentTarget.style.borderColor = t.border; }}
+                          >
+                            <div style={{ width: 42, height: 42, borderRadius: 10, background: dark ? 'rgba(99,102,241,0.16)' : 'rgba(99,102,241,0.09)', color: '#818cf8', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
+                              <Icons.Sparkle size={18} />
+                            </div>
+                            <div style={{ flex: 1, minWidth: 0 }}>
+                              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginBottom: 4 }}>
+                                <span style={{ fontSize: 14, fontWeight: 700, color: t.text }}>{ev.name}</span>
+                                <span style={{ padding: '2px 7px', borderRadius: 20, fontSize: 9.5, fontWeight: 700, background: dark ? 'rgba(99,102,241,0.14)' : 'rgba(99,102,241,0.09)', color: '#818cf8', border: '1px solid rgba(99,102,241,0.28)' }}>LIVE</span>
+                              </div>
+                              <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center', fontSize: 12, color: t.muted }}>
+                                {ev.venue && <span style={{ display: 'flex', alignItems: 'center', gap: 4 }}><Icons.Pin size={12} />{ev.venue}</span>}
+                                {ev.date && <span style={{ display: 'flex', alignItems: 'center', gap: 4 }}><Icons.Calendar size={12} />{ev.date}</span>}
+                              </div>
+                            </div>
+                            <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 8, flexShrink: 0 }}>
+                              {ev.price && <span style={{ fontSize: 12, fontWeight: 700, color: t.green, whiteSpace: 'nowrap' }}>from {ev.price}</span>}
+                              <a href={`https://www.google.com/search?q=${encodeURIComponent(`${ev.name} ${ev.venue || plan.dest || ''} tickets`)}`} target="_blank" rel="noopener noreferrer" style={{ fontSize: 11.5, color: '#fff', textDecoration: 'none', fontWeight: 700, padding: '5px 12px', borderRadius: 999, background: t.accent, whiteSpace: 'nowrap' }}>Tickets →</a>
                             </div>
                           </div>
                         ))}
