@@ -69,6 +69,14 @@ class Settings(BaseSettings):
     # the local CLI behaves exactly as today (fail-open).
     security_strict_mode: bool = False
 
+    # API-only secure posture. The FastAPI server is the internet-facing surface,
+    # so it opts INTO the fail-closed hardening (security_strict_mode +
+    # inbound_semantic_scan) at startup regardless of the two global defaults
+    # above — those stay False so the local CLI keeps its fail-open behaviour
+    # (SECURITY.md §9). Set API_STRICT_SECURITY=false to run the server with the
+    # same relaxed posture as the CLI (e.g. local API debugging without keys).
+    api_strict_security: bool = True
+
     # ── Observability (LangSmith) ─────────────────────────────────────────────
     # Set LANGSMITH_API_KEY and LANGSMITH_TRACING=true to enable tracing.
     langsmith_api_key: Optional[str] = None

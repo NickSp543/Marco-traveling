@@ -21,6 +21,7 @@ from langgraph.types import Command
 from fastapi import Depends, Response
 
 from src.config.settings import settings
+from src.services.output_sanitizer import sanitize_for_web
 from src.api.validation import (
     ChatRequest, ResumeRequest, RenameRequest, AuthRequest,
     SessionIdPath, MessageQuery, CaptchaQuery,
@@ -74,6 +75,43 @@ def _verify_captcha(token: Optional[str], remote_ip: Optional[str]) -> None:
         ok = False
     if not ok:
         raise HTTPException(status_code=429, detail="Captcha verification failed")
+
+
+@app.on_event("startup")
+async def _apply_api_secure_posture():
+    """Opt the internet-facing API into fail-closed security at startup.
+
+    The two global toggles (security_strict_mode, inbound_semantic_scan) default
+    to False so the local CLI stays fail-open (SECURITY.md §9). The HTTP server is
+    the exposed surface, so unless API_STRICT_SECURITY=false it flips both ON for
+    *this process only*: missing Safe Browsing key → URLs in web content are
+    blocked (fail-closed, Step 4), and paraphrased injection the regex misses is
+    caught by the embeddings semantic scan (Step 6b). No LLM/network added —
+    preserves invariant #6/#27.
+    """
+    from src.utils.logger import get_logger as _get_logger
+    _log = _get_logger("startup")
+    if settings.api_strict_security:
+        settings.security_strict_mode = True
+        settings.inbound_semantic_scan = True
+        _log.info(
+            "API secure posture ON: security_strict_mode + inbound_semantic_scan "
+            "enabled for the server process (set API_STRICT_SECURITY=false to relax)."
+        )
+        # Denial-of-Wallet / bot-abuse ring (LLM10): the IP-keyed slowapi limit is
+        # bypassable by IP rotation; Cloudflare Turnstile is the real gate. Warn
+        # loudly if it is silently off while we otherwise claim a hardened posture.
+        if not settings.turnstile_secret:
+            _log.warning(
+                "TURNSTILE_SECRET unset — CAPTCHA is a no-op. The only bot-abuse "
+                "control is the IP-keyed 10/min rate limit (defeatable by IP "
+                "rotation). Set TURNSTILE_SECRET for any internet-facing deploy."
+            )
+    else:
+        _log.warning(
+            "API_STRICT_SECURITY=false — server running fail-OPEN like the CLI. "
+            "Not recommended for internet-facing deployments."
+        )
 
 
 @app.on_event("startup")
@@ -162,27 +200,53 @@ def _get_db_connection():
     db_path = Path("data/checkpoints.db")
     return sqlite3.connect(str(db_path))
 
+def _deep_sanitize_web(obj: Any) -> Any:
+    """Recursively run sanitize_for_web() over every string in a JSON-able value.
+
+    The browser-facing egress guard (LLM05 — Improper Output Handling). The
+    6-step CyberAgent perimeter redacts injection *in place*, leaving the
+    attacker's surrounding prose intact; for an HTML client that prose can still
+    carry an exfil beacon (auto-loading markdown image), a javascript:/data: URI,
+    or a raw <script>/<iframe>. output_sanitizer.sanitize_for_web defuses exactly
+    those constructs. We apply it server-side so the defence does NOT depend on
+    the client's DOMPurify being the only ring (defense-in-depth, not trust the
+    edge). Pure regex, no LLM/network — preserves invariant #6.
+    """
+    if isinstance(obj, str):
+        return sanitize_for_web(obj)
+    if isinstance(obj, dict):
+        return {k: _deep_sanitize_web(v) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [_deep_sanitize_web(v) for v in obj]
+    return obj
+
+
 def _last_ai_content(state) -> str:
     """ מוצא את הודעת ה-AI האמיתית האחרונה כדי שהשאילתה של המשתמש לא תהדהד בחזרה """
     if not state or not hasattr(state, "values"):
         return ""
     vals = state.values
-    
+
+    # The reply string is browser-facing → defuse web-dangerous constructs before
+    # it leaves the API (LLM05). Single egress point for every `reply` field.
+    def _reply(text) -> str:
+        return sanitize_for_web(str(text))
+
     # במידה וזה קאש נקי, נחזיר את תשובת הקאש
     if str(vals.get("cache_status", "")).lower() == "hit" and vals.get("cache_answer"):
-        return str(vals.get("cache_answer"))
-        
+        return _reply(vals.get("cache_answer"))
+
     messages = vals.get("messages", [])
     if not messages: return ""
-    
+
     # חיפוש הפוך על ההודעות כדי למצוא את הודעת ה-AI האמיתית האחרונה
     for m in reversed(messages):
         if "AI" in m.__class__.__name__ or getattr(m, "type", "") == "ai":
-            return m.content if hasattr(m, "content") else str(m)
-            
+            return _reply(m.content if hasattr(m, "content") else str(m))
+
     # גיבוי: מחזיר את התוכן של ההודעה האחרונה אם שום דבר אחר לא נמצא
     last = messages[-1]
-    return last.content if hasattr(last, "content") else str(last)
+    return _reply(last.content if hasattr(last, "content") else str(last))
 
 
 def _get_planning_query(state) -> str:
@@ -307,7 +371,11 @@ def chat_stream(request: Request, session_id: SessionIdPath, message: MessageQue
             yield f"data: {json.dumps({'type': 'done', 'reply': reply, 'hitl': True, 'query': _get_planning_query(state), 'cache_matched_query': _get_cache_matched_query(state)})}\n\n"
 
         except Exception as e:
-            yield f"data: {json.dumps({'type': 'error', 'reply': str(e)})}\n\n"
+            # Don't leak internal exception text to the client (LLM05), matching
+            # the /chat and /resume handlers. Log the detail server-side instead.
+            import logging
+            logging.getLogger(__name__).error("CHAT_STREAM_ERROR: %s", e, exc_info=True)
+            yield f"data: {json.dumps({'type': 'error', 'reply': 'An internal error occurred while processing your request.'})}\n\n"
 
     return StreamingResponse(
         event_generator(),
@@ -476,6 +544,12 @@ def get_state(session_id: SessionIdPath, _owner: str = Depends(require_session_o
 
     safe_values.setdefault("cache_status", "Cache Miss")
     safe_values.setdefault("cache_ttl",    "Live Feed")
+
+    # Browser-facing egress guard (LLM05). Every string the React UI renders —
+    # final_plan notes, cache_answer, message bodies, per-tool result text —
+    # passes through sanitize_for_web here, server-side, so XSS/exfil defence
+    # does not rely on the client's DOMPurify being the only ring.
+    safe_values = _deep_sanitize_web(safe_values)
 
     return {"values": safe_values, "next": list(state.next) if state.next else []}
 

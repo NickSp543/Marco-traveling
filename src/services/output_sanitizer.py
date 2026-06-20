@@ -2,9 +2,13 @@
 Output sanitizer — defends the (future) HTML/web rendering surface.
 
 The terminal CLI renders plans with Rich, which does not execute embedded HTML
-or auto-load remote images, so today this module is unused on the hot path. It
-exists so that the moment the `src/api/` HTTP layer ships a browser-facing
-response, every user-visible string passes through here first.
+or auto-load remote images, so it does not need this module. The `src/api/` HTTP
+layer DOES: `main.py` runs every browser-facing string through `sanitize_for_web`
+server-side — `_last_ai_content()` for every SSE/JSON `reply`, and
+`_deep_sanitize_web()` over the whole `get_state` payload (`final_plan`,
+`cache_answer`, per-tool results, message bodies). This is the server-side egress
+ring; the React client's DOMPurify is a second, independent ring (defense in
+depth — the server does not trust the edge to sanitize).
 
 It neutralizes the data-exfiltration and stored-injection vectors that the
 inbound CyberAgent regex does NOT cover for a browser context (Finding 5.1 /

@@ -6,6 +6,21 @@
 
 ---
 
+## Invariant Map — where each numbered invariant lives
+
+> Invariants are **globally numbered 1–44** and the numbering is **canonical** (code, this manual, and the companion docs all reference them by number — never renumber). The `.claude/CLAUDE.md` Core file was split for token efficiency; subsystem invariants now live in on-demand `.claude/context/*.md` modules. Any bare `#N` reference across SECURITY / GRAPHS / SubG / WEBSUPERVISOR_AUDIT_CHECKLIST resolves via this table.
+
+| Invariant range | Home file |
+|---|---|
+| #1–7, 9–11, 14–19, 21–23 (always-on Core) | [.claude/CLAUDE.md](.claude/CLAUDE.md) |
+| #8, 24–33 (security pipeline & hardening) | [.claude/context/security.md](.claude/context/security.md) |
+| #12–13, 20, 34–38 (planner, replanner, live-data) | [.claude/context/planner.md](.claude/context/planner.md) |
+| #39–44 (API edge & React frontend) | [.claude/context/api-frontend.md](.claude/context/api-frontend.md) |
+
+> Cache invariants #9–11 are in Core; their mechanism detail is in [.claude/context/cache.md](.claude/context/cache.md). The full config table lives in [.claude/context/config.md](.claude/context/config.md).
+
+---
+
 ## 1. Executive Summary — Agentic Defense-in-Depth
 
 Marco is a multi-agent LangGraph system that consumes untrusted natural-language input **and** untrusted live web content, then writes to long-term memory and burns LLM/API budget autonomously. Each of those is an attack surface. Our philosophy is **defense-in-depth with a fast, deterministic security core**:
@@ -154,7 +169,7 @@ Epic 2 added live-data and full-stack delivery on top of the security core **wit
 - **Serper.dev (Task 2.2–2.3).** Promoting Serper to the primary search/geocoding engine adds **no new egress surface**: its hosts (`google.serper.dev`, `serper.dev`) are in `_APPROVED_DOMAINS`, and `geocode_place` is pinned to Serper + the geocoding providers only (Section 3). The unified `_web_search()` keeps the same `secure_tool` wrapping and `<<UNTRUSTED_DATA>>` delimiters as before; an absent/failed Serper call degrades to Tavily, then to static data — never to an unbounded fetch.
 - **Routing & booking links (Tasks 2.5–2.6).** `services/routing.py` and `services/booking_links.py` are **pure, deterministic, network-free** URL builders that never raise and emit only plain `https` deep links — which pass through `output_sanitizer.sanitize_for_web` untouched (only images / `javascript:` / `data:` URIs are defused). They add **no** LLM and **no** new outbound host to the security path.
 - **Time-conflict critic (Task 2.4)** and the **itinerary builder** are deterministic, no-LLM, in-process logic — no new attack surface.
-- **The web UI is where the perimeter matters most.** The FastAPI server (`src/api/main.py`) is the surface to enable `output_sanitizer` at the response boundary and set `SECURITY_STRICT_MODE=true` (fail-closed URL handling) for internet-facing deployments. The CLI remains fail-open by design. HITL resume over HTTP uses LangGraph `Command`/`GraphInterrupt` against the **same** `SqliteSaver` checkpoint, so the validator's HITL injection-scan reorder (invariant #24) and the `hitl_feedback` sanitizer (invariant #25) protect the web path identically to the CLI.
+- **The web UI is where the perimeter matters most — and it now hardens itself by default.** The FastAPI server (`src/api/main.py`) enables `output_sanitizer` at the response boundary (`_last_ai_content` + `_deep_sanitize_web`, §10.1) **and** flips to the fail-closed posture (`security_strict_mode` + `inbound_semantic_scan`) at startup via the `API_STRICT_SECURITY` flag (default **on**). The CLI keeps the global defaults (fail-open) by design — the two global toggles stay `False`; only the server process opts in. HITL resume over HTTP uses LangGraph `Command`/`GraphInterrupt` against the **same** `SqliteSaver` checkpoint, so the validator's HITL injection-scan reorder (invariant #24) and the `hitl_feedback` sanitizer (invariant #25) protect the web path identically to the CLI.
 
 The Security Scorecard, circuit breaker, field-hash vetting cache, memory sanitization, and Context Isolation are all **unchanged** by Epic 2 — every new capability sits behind the existing rings.
 
@@ -168,11 +183,27 @@ The CLI talks to the graph in-process; the **FastAPI server (`src/api/main.py`) 
 
 | Vector | Control | Where |
 |---|---|---|
-| **LLM-based XSS (Trojan via SSE)** | **DOMPurify** sanitizes *all* AI/web content before it reaches the DOM. `sanitizeHtml()` (strict markdown allowlist: `h1-3/strong/em/ul/li/p/br` + `class` only) wraps every `dangerouslySetInnerHTML`; `sanitizeText()` strips all markup from Leaflet pin names/subs. | `marco-react/src/sanitize.js`, `App.jsx`, `TravelMap.jsx` |
+| **LLM-based XSS (Trojan via SSE) — server ring** | **`output_sanitizer.sanitize_for_web`** runs **server-side** on every browser-facing string before it leaves the API: `_last_ai_content()` on each SSE/JSON `reply`, `_deep_sanitize_web()` recursively over the whole `get_state` payload (`final_plan`, `cache_answer`, per-tool results, message bodies). Defuses markdown-image exfil beacons, `javascript:`/`data:` URIs, raw `<script>`/`<iframe>`. The server does **not** rely on the client to sanitize. | `src/api/main.py`, `src/services/output_sanitizer.py` |
+| **LLM-based XSS (Trojan via SSE) — client ring** | **DOMPurify** sanitizes *all* AI/web content before it reaches the DOM (independent second ring). `sanitizeHtml()` (strict markdown allowlist: `h1-3/strong/em/ul/li/p/br` + `class` only) wraps every `dangerouslySetInnerHTML`; `sanitizeText()` strips all markup from Leaflet pin names/subs. | `marco-react/src/sanitize.js`, `App.jsx`, `TravelMap.jsx` |
 | **Payload tampering / UI bypass** | Strict **Pydantic** models enforce the UI limits server-side: `session_id` regex `^[A-Za-z0-9_-]{8,128}$`, `message ≤ 4000`, `action ∈ {approved,edit,cancelled}`, rename `≤ 80`. The SSE GET path validates its raw query/path params directly. A bad payload → 422 *before* the graph. | `src/api/validation.py` |
 | **Denial of Wallet / bot abuse** | **slowapi** `10/minute` (IP-keyed) on `/chat`, `/chat/stream`, `/debug-chat` — limited at *connection establishment*, not per SSE event. **Cloudflare Turnstile** verified server-side (`_verify_captcha`, no-op until `TURNSTILE_SECRET` set). **CORS** locked to explicit origins (no `*`). | `src/api/main.py`, `settings.py` |
 
 These are pre-graph rings: invariant #1's in-graph `validator` still runs on every message — the Pydantic layer just rejects malformed/oversized input earlier and cheaper.
+
+#### Optional-defense degradation & residual risks (know what's actually running)
+
+Several detection layers are **optional external services** that degrade to a regex/passthrough fallback when their key is absent. The fallback preserves **availability** (invariant #6 — the regex core always runs) but lowers **detection quality**. For an internet-facing deploy, configure the keys; for a demo, state which are present so reviewers know whether they're seeing the AI layer or the fallback:
+
+| Layer | Key | Absent ⇒ behaviour |
+|---|---|---|
+| **Lakera Guard v2** (outbound injection, Step 1) | `LAKERA_API_KEY` | Compiled-regex fallback — catches known patterns, weaker on novel paraphrase |
+| **Google Safe Browsing v4** (inbound URL scan, Step 4) | `GOOGLE_SAFE_BROWSING_KEY` | Fail-**open** on the CLI; fail-**closed** (block all URLs) under the API's `security_strict_mode` posture |
+| **Microsoft Presidio** + spaCy (PII redaction, Step 5) | spaCy model `en_core_web_sm` | Passthrough — no PII redaction; never crashes |
+| **Semantic inbound scan** (Step 6b) | `INBOUND_SEMANTIC_SCAN` | Off on the CLI; **on** under the API posture — regex Step 6 still runs either way |
+
+**API secure posture (`API_STRICT_SECURITY`, default on).** The server flips `security_strict_mode` + `inbound_semantic_scan` ON for its own process at startup (`_apply_api_secure_posture`), so the exposed surface is fail-closed even though the CLI defaults stay fail-open. Set `API_STRICT_SECURITY=false` only for local API debugging without keys.
+
+**Residual — Denial of Wallet (LLM10).** The IP-keyed slowapi `10/min` limit is bypassable by IP rotation; **Cloudflare Turnstile is the real bot gate and is a no-op until `TURNSTILE_SECRET` is set**. The server logs a startup **warning** when it runs the hardened posture without a Turnstile secret. Configure `TURNSTILE_SECRET` (+ `VITE_TURNSTILE_SITE_KEY`) for any internet-facing deployment.
 
 ### 10.2 Stage 2 — Authentication, Session Ownership & IDOR (`src/api/auth.py`)
 
