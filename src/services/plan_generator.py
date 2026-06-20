@@ -469,7 +469,10 @@ def _build_final_plan(
         raw_acts = db_results.get(PlannerTaskType.FETCH_ACTIVITIES.value, "")
         if raw_acts:
             try:
-                for a in json.loads(raw_acts)[:5]:
+                # Scale the cap dynamically: enough markers to fill all days (~3 per day)
+                _days = max(int(getattr(context, "duration_days", None) or 0), 1)
+                _acts_cap = max(5, _days * 3)
+                for a in json.loads(raw_acts)[:_acts_cap]:
                     name = a.get("name", "")
                     activities.append(ActivityItem(
                         name=name,
@@ -543,10 +546,12 @@ def _build_final_plan(
 
         raw_events = web_results.get(PlannerTaskType.FETCH_LIVE_EVENTS.value, "")
         if raw_events:
+            _ev_days = max(int(getattr(context, "duration_days", None) or 0), 1)
+            _ev_cap = max(3, _ev_days * 2)
             web_enrichment.live_events = [
                 l.strip().lstrip("- ") for l in raw_events.splitlines()
                 if l.strip()
-            ][:5]
+            ][:_ev_cap]
 
         # Live web flights (SerpAPI, stored as JSON by TransportAgent) — surfaced as
         # a distinct, "Web"-tagged list for the Flights tab (price/time/stops/book).

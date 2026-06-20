@@ -32,6 +32,8 @@ export default function DayItinerary({
   onDayChange,
   onHoverStop, onSelectStop,
   hoverStop, selectedStop,
+  playing = false,
+  onPlayTour,
 }) {
   const days = asArray(itinerary);
   const firstDay = days[0]?.day ?? 1;
@@ -52,7 +54,7 @@ export default function DayItinerary({
     <div style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
 
       {/* Day tabs */}
-      <div style={{ display: 'flex', gap: 4, overflowX: 'auto', padding: '0 0 10px', flexShrink: 0, scrollbarWidth: 'none' }}>
+      <div style={{ display: 'flex', gap: 6, overflowX: 'auto', padding: '0 0 12px', flexShrink: 0, scrollbarWidth: 'none' }}>
         {days.map(d => {
           const active = String(d.day) === String(activeDay);
           return (
@@ -60,14 +62,12 @@ export default function DayItinerary({
               key={d.day}
               onClick={() => onDayChange?.(d.day)}
               style={{
-                padding: '5px 13px', borderRadius: 20, border: 'none', cursor: 'pointer',
+                padding: '6px 16px', borderRadius: 999, cursor: 'pointer',
                 fontFamily: 'inherit', flexShrink: 0,
                 fontSize: 12.5, fontWeight: active ? 700 : 500,
-                color: active ? t.accent : t.muted,
-                background: active
-                  ? (dark ? 'rgba(66,192,230,0.14)' : 'rgba(13,110,135,0.11)')
-                  : 'transparent',
-                borderBottom: active ? `2px solid ${t.accent}` : '2px solid transparent',
+                color: active ? '#fff' : t.muted,
+                background: active ? t.accent : 'transparent',
+                border: `1.5px solid ${active ? t.accent : t.border}`,
                 transition: 'all 0.15s',
               }}
             >
@@ -77,16 +77,34 @@ export default function DayItinerary({
         })}
       </div>
 
-      {/* Active day title */}
-      {currentDayData?.title && (
-        <div style={{
-          fontSize: 19, fontWeight: 600, letterSpacing: '-0.01em',
-          fontFamily: "'Newsreader', Georgia, serif",
-          color: t.text, marginBottom: 14, flexShrink: 0, lineHeight: 1.3,
-        }}>
-          {currentDayData.title}
-        </div>
-      )}
+      {/* Active day title + play tour button */}
+      <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 14, flexShrink: 0 }}>
+        {currentDayData?.title && (
+          <div style={{
+            flex: 1, fontSize: 19, fontWeight: 600, letterSpacing: '-0.01em',
+            fontFamily: "'Newsreader', Georgia, serif",
+            color: t.text, lineHeight: 1.3,
+          }}>
+            {currentDayData.title}
+          </div>
+        )}
+        {onPlayTour && (
+          <button
+            onClick={onPlayTour}
+            style={{
+              flexShrink: 0, display: 'flex', alignItems: 'center', gap: 5,
+              padding: '5px 13px', borderRadius: 999, cursor: 'pointer',
+              fontFamily: 'inherit', fontSize: 12, fontWeight: 600,
+              color: playing ? t.accent : t.text,
+              background: 'transparent',
+              border: `1.5px solid ${playing ? t.accent : t.border}`,
+              transition: 'all 0.15s',
+            }}
+          >
+            {playing ? '■ Stop tour' : '▷ Play day tour'}
+          </button>
+        )}
+      </div>
 
       {/* Timeline */}
       <div style={{ flex: 1, overflowY: 'auto' }}>
@@ -98,18 +116,26 @@ export default function DayItinerary({
           const highlighted = hoverStop === stopId || selectedStop === stopId;
           const color = meta.color;
 
+          const isFlight = item.type === 'flight';
           return (
             <div
               key={stopId}
-              style={{ display: 'flex', alignItems: 'flex-start', cursor: clickable ? 'pointer' : 'default' }}
+              style={{
+                display: 'flex', alignItems: 'flex-start',
+                cursor: clickable ? 'pointer' : 'default',
+                borderRadius: isFlight ? 10 : 0,
+                background: isFlight ? (dark ? 'rgba(13,110,135,0.08)' : 'rgba(13,110,135,0.05)') : 'transparent',
+                padding: isFlight ? '8px 8px 8px 0' : '0',
+                marginBottom: isFlight ? 4 : 0,
+              }}
               onMouseEnter={() => clickable && onHoverStop?.(stopId)}
               onMouseLeave={() => clickable && onHoverStop?.(null)}
               onClick={() => clickable && onSelectStop?.(stopId)}
             >
               {/* Time */}
               <div style={{
-                width: 48, flexShrink: 0, textAlign: 'right', paddingRight: 12, paddingTop: 6,
-                fontSize: 12, fontWeight: 700,
+                width: 52, flexShrink: 0, textAlign: 'right', paddingRight: 12, paddingTop: 8,
+                fontSize: 11.5, fontWeight: 700,
                 color: highlighted ? t.accent : t.muted,
                 lineHeight: 1, transition: 'color 0.15s',
               }}>
@@ -120,15 +146,15 @@ export default function DayItinerary({
               <div style={{ flexShrink: 0, display: 'flex', flexDirection: 'column', alignItems: 'center', width: 30 }}>
                 <div style={{
                   width: 30, height: 30, borderRadius: '50%',
-                  background: highlighted ? color : `${color}22`,
-                  border: `${highlighted ? '2' : '1.5'}px solid ${color}`,
+                  background: color,
                   display: 'flex', alignItems: 'center', justifyContent: 'center',
                   flexShrink: 0, transition: 'all 0.15s',
                   boxShadow: highlighted ? `0 0 0 4px ${color}33` : 'none',
+                  transform: highlighted ? 'scale(1.1)' : 'scale(1)',
                 }}>
                   {/* SVG icon path is hardcoded, not user data. */}
                   <svg width={13} height={13} viewBox="0 0 24 24" fill="none"
-                    stroke={highlighted ? '#fff' : color}
+                    stroke="#fff"
                     strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"
                     dangerouslySetInnerHTML={{ __html: ICON_PATHS[meta.iconKey] }}
                   />
@@ -139,7 +165,7 @@ export default function DayItinerary({
               </div>
 
               {/* Content */}
-              <div style={{ flex: 1, paddingLeft: 10, paddingTop: 4, paddingBottom: isLast ? 0 : 16 }}>
+              <div style={{ flex: 1, paddingLeft: 10, paddingTop: 6, paddingBottom: isLast ? 0 : 14 }}>
                 <div style={{
                   fontSize: 14, fontWeight: 600,
                   color: highlighted ? t.accent : t.text,
@@ -148,7 +174,7 @@ export default function DayItinerary({
                 }}>
                   {item.title}
                   {clickable && (
-                    <span style={{ fontSize: 10, color: t.accent, opacity: highlighted ? 1 : 0.6, fontWeight: 700 }}>
+                    <span style={{ fontSize: 10, color: t.accent, opacity: highlighted ? 1 : 0.55, fontWeight: 700 }}>
                       · map
                     </span>
                   )}

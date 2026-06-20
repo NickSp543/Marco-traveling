@@ -141,23 +141,23 @@ def build_itinerary(
             name = restaurants[_meal_idx["i"] % len(restaurants)]
             _meal_idx["i"] += 1
             return {"time": time_str, "type": "meal", "title": f"{label} — {name}",
-                    "detail": "", "transit": ""}
+                    "place": name, "detail": "", "transit": ""}
         return {"time": time_str, "type": "meal", "title": label,
-                "detail": f"Local food in {city}", "transit": ""}
+                "place": "", "detail": f"Local food in {city}", "transit": ""}
 
     def _explore_slot(time_str: str) -> dict:
         """Fill an empty slot with a real activity → event → explore fallback."""
         if act_q:
             name = act_q.pop(0)
             return {"time": time_str, "type": "activity", "title": name,
-                    "detail": "", "transit": transit.get(name.lower(), "")}
+                    "place": name, "detail": "", "transit": transit.get(name.lower(), "")}
         if evt_q:
             name = evt_q.pop(0)
             return {"time": time_str, "type": "event", "title": name,
-                    "detail": "Local event", "transit": ""}
+                    "place": name, "detail": "Local event", "transit": ""}
         return {"time": time_str, "type": "free",
                 "title": f"Explore {city} at your own pace",
-                "detail": "Wander a neighbourhood, browse local markets and cafés", "transit": ""}
+                "place": "", "detail": "Wander a neighbourhood, browse local markets and cafés", "transit": ""}
 
     days: List[dict] = []
 
@@ -170,7 +170,7 @@ def build_itinerary(
         ahour, amin = arr
         airline = (flight.get("airline") or "your flight") if flight else "your flight"
         day1.append({"time": _hhmm(ahour, amin), "type": "flight",
-                     "title": f"Arrive in {city}", "detail": f"{airline} lands", "transit": ""})
+                     "title": f"Arrive in {city}", "place": "", "detail": f"{airline} lands", "transit": ""})
         late = ahour >= _LATE_ARRIVAL_HOUR or ahour < _EARLY_ARRIVAL_HOUR
         if late:
             checkin_hour = min(ahour, 23)
@@ -185,6 +185,7 @@ def build_itinerary(
 
     if hotel_name:
         day1.append({"time": checkin_str, "type": "checkin", "title": f"Check in — {hotel_name}",
+                     "place": hotel_name,
                      "detail": "Late check-in — confirm reception hours" if late else "Drop bags, freshen up",
                      "transit": ""})
 
@@ -203,6 +204,7 @@ def build_itinerary(
         if is_last:
             items.append({"time": _LAST_DAY_CHECKOUT, "type": "checkout",
                           "title": f"Check out — {hotel_name}" if hotel_name else "Hotel check-out",
+                          "place": hotel_name or "",
                           "detail": "Store luggage if your flight is later", "transit": ""})
             # One last morning outing if anything is left.
             if act_q or evt_q:

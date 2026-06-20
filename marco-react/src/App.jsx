@@ -1304,6 +1304,8 @@ export default function App() {
   // Trip canvas state
   const [panel, setPanel]             = useState('overview');
   const [selectedHotelIdx, setSelectedHotelIdx]   = useState(0);
+  const [selectedFlightIdx, setSelectedFlightIdx] = useState(0);
+  const [tourPlaying, setTourPlaying] = useState(false);
   const [activeDay, setActiveDay]     = useState(1);
   const [hoverStop, setHoverStop]     = useState(null);
   const [selectedStop, setSelectedStop] = useState(null);
@@ -1312,6 +1314,7 @@ export default function App() {
 
   const abortRef  = useRef(null);
   const bottomRef = useRef(null);
+  const tourRef   = useRef(null);
   const messagesScrollRef = useRef(null);
   const menuRef   = useRef(null);
   const dark = theme === 'dark';
@@ -1483,7 +1486,7 @@ export default function App() {
     setFeedback(''); setPrompt(''); setHasStartedChat(false); setShowUpdateInput(false); setCacheHitlResolved(false); setCacheHitPrompted(false); setGraphPaused(false);
     setAgentState({}); setActiveCard(null); setMapExpanded(false); setCircuitBreakerTripped(false);
     setSecurityEvents([]); setUsedWebSource(false); setEnrichmentStatus('');
-    setPanel('overview'); setActiveDay(1); setHoverStop(null); setSelectedStop(null);
+    setPanel('overview'); setActiveDay(1); setHoverStop(null); setSelectedStop(null); setSelectedFlightIdx(0); setSelectedHotelIdx(0);
     setObStep(0); setObData({});
     setObMessages([{ role: 'assistant', content: ONBOARDING_STEPS[0].question, chips: ONBOARDING_STEPS[0].chips }]);
     setShowNextTrip(false);
@@ -2794,7 +2797,10 @@ export default function App() {
                       {(() => {
                         const selH = plan.hotels[selectedHotelIdx];
                         const selHotelCost = selH && selH.pricePerNight && budget.nights ? selH.pricePerNight * budget.nights : budget.hotelCost;
-                        const dynamicTotal = budget.flightCost + selHotelCost + budget.activitiesCost;
+                        const sortedFlights = [...plan.flights].sort((a, b) => (a.price ?? Infinity) - (b.price ?? Infinity));
+                        const selF = sortedFlights[selectedFlightIdx];
+                        const selFlightCost = selF?.price ? selF.price * (travelerCount || 1) : budget.flightCost;
+                        const dynamicTotal = selFlightCost + selHotelCost + budget.activitiesCost;
                         const displayTotal = dynamicTotal > 0 ? dynamicTotal : budget.total;
                         return displayTotal > 0 ? <div style={{ textAlign: 'right' }}><div style={{ fontSize: 10, fontWeight: 700, color: t.muted, letterSpacing: '0.1em', textTransform: 'uppercase' }}>Total</div><div style={{ fontSize: 14, fontWeight: 700, color: t.accent }}>${displayTotal.toLocaleString()}</div></div> : null;
                       })()}
@@ -2872,6 +2878,8 @@ export default function App() {
                       selectedStop={selectedStop}
                       onHoverStop={setHoverStop}
                       onSelectStop={setSelectedStop}
+                      tourControlRef={tourRef}
+                      onPlayingChange={setTourPlaying}
                     />
                   </div>
 
@@ -2988,82 +2996,86 @@ export default function App() {
                           hoverStop={hoverStop} selectedStop={selectedStop}
                           onHoverStop={setHoverStop}
                           onSelectStop={id => { setSelectedStop(prev => prev === id ? null : id); }}
+                          playing={tourPlaying}
+                          onPlayTour={() => tourPlaying ? tourRef.current?.stop?.() : tourRef.current?.start?.()}
                         />
                       </div>
                     )}
 
                     {/* FLIGHTS */}
                     {panel === 'flights' && (
-                      <div className="fade-up" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+                      <div className="fade-up" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                        {/* Header */}
+                        <div style={{ marginBottom: 4 }}>
+                          <div style={{ fontSize: 20, fontWeight: 700, color: t.text, fontFamily: "'Newsreader', Georgia, serif" }}>Flights</div>
+                          {plan.flights.length > 0 && (() => {
+                            const firstRoute = getFlightRoute(budget.trips[0] || {}, agentState.final_plan, agentState.trip_context);
+                            const routeStr = firstRoute.origin !== 'Origin' ? `${firstRoute.origin} → ${firstRoute.destination}` : '';
+                            return <div style={{ fontSize: 12, color: t.muted, marginTop: 2 }}>{[routeStr, 'per traveler', 'live prices, cheapest first'].filter(Boolean).join(' · ')}</div>;
+                          })()}
+                        </div>
                         {plan.flights.length === 0 && (
                           <div style={{ color: t.muted, fontSize: 13, textAlign: 'center', padding: 20 }}>No flight data available.</div>
                         )}
                         {[...plan.flights].sort((a, b) => (a.price ?? Infinity) - (b.price ?? Infinity)).map((fl, i) => {
-                          const optionLabel = plan.flights.length <= 2 && i < 2
-                            ? (i === 0 ? 'OUTBOUND' : 'RETURN')
-                            : `OPTION ${i + 1}`;
-                          const stops = (fl.stops === 0 || fl.stops === '0' || !fl.stops) ? 'Nonstop' : `${fl.stops} stop${Number(fl.stops) > 1 ? 's' : ''}`;
-                          const route = { origin: fl.departureAirport || plan.originAirport || '—', destination: fl.arrivalAirport || plan.dest || '—' };
-                          if (!route.origin || route.origin === '—') {
-                            const fallback = getFlightRoute(budget.trips[i] || {}, agentState.final_plan, agentState.trip_context);
-                            if (fallback.origin !== 'Origin') { route.origin = fallback.origin; route.destination = fallback.destination; }
-                          }
+                          const isSelected = i === selectedFlightIdx;
+                          const stopsLabel = (fl.stops === 0 || fl.stops === '0' || !fl.stops) ? 'Nonstop' : `${fl.stops} stop${Number(fl.stops) > 1 ? 's' : ''}`;
+                          const via = fl.via || fl.stop_airport || fl.stopAirport;
+                          const bookUrl = fl.bookingUrl || buildFlightBookingUrl(fl, plan.originAirport || '', cleanDest);
                           return (
-                            <div key={i} style={{
-                              borderRadius: 16, border: `1px solid ${t.border}`, background: t.surface, overflow: 'hidden',
-                              transition: 'border-color 0.15s, transform 0.15s, box-shadow 0.15s',
-                            }}
-                              onMouseEnter={e => { e.currentTarget.style.borderColor = t.accent; e.currentTarget.style.transform = 'translateY(-1px)'; e.currentTarget.style.boxShadow = dark ? '0 10px 22px rgba(0,0,0,.22)' : '0 10px 22px rgba(60,45,30,.08)'; }}
-                              onMouseLeave={e => { e.currentTarget.style.borderColor = t.border; e.currentTarget.style.transform = 'none'; e.currentTarget.style.boxShadow = 'none'; }}
+                            <div
+                              key={i}
+                              onClick={() => setSelectedFlightIdx(i)}
+                              style={{
+                                display: 'flex', alignItems: 'center', gap: 12,
+                                padding: '13px 15px', borderRadius: 14,
+                                border: `1.5px solid ${isSelected ? t.accent : t.border}`,
+                                background: isSelected ? (dark ? 'rgba(13,110,135,0.09)' : 'rgba(13,110,135,0.04)') : t.surface,
+                                cursor: 'pointer', transition: 'all 0.15s',
+                              }}
                             >
-                              <div style={{ padding: '18px 20px' }}>
-                                {/* Row 1: tag + date + best/fastest badges + price */}
-                                <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 16, flexWrap: 'wrap' }}>
-                                  <span style={{ padding: '3px 10px', borderRadius: 20, fontSize: 10, fontWeight: 700, letterSpacing: '0.1em', background: t.accentGlow, color: t.accent, border: `1px solid ${t.accent}30` }}>{optionLabel}</span>
-                                  {fl.source === 'web' && <span style={{ padding: '2px 7px', borderRadius: 20, fontSize: 10, fontWeight: 700, background: dark ? 'rgba(99,102,241,0.14)' : 'rgba(99,102,241,0.09)', color: '#818cf8', border: '1px solid rgba(99,102,241,0.28)' }}>Web</span>}
-                                  {fl.source === 'db' && <span style={{ padding: '2px 7px', borderRadius: 20, fontSize: 10, fontWeight: 700, background: dark ? 'rgba(76,195,138,0.1)' : 'rgba(44,122,85,0.07)', color: t.green, border: `1px solid ${t.green}28` }}>DB</span>}
-                                  {fl.date && <span style={{ fontSize: 13, color: t.muted }}>{fl.date}</span>}
-                                  {fl.isCheapest && <span style={{ padding: '2px 8px', borderRadius: 20, fontSize: 10, fontWeight: 700, background: dark ? 'rgba(76,195,138,0.12)' : 'rgba(44,122,85,0.09)', color: t.green, border: `1px solid ${t.green}35` }}>Best price</span>}
-                                  {fl.isFastest && <span style={{ padding: '2px 8px', borderRadius: 20, fontSize: 10, fontWeight: 700, background: t.accentGlow, color: t.accent, border: `1px solid ${t.accent}35` }}>Fastest</span>}
-                                  {fl.price != null && <span style={{ marginLeft: 'auto', fontSize: 17, fontWeight: 800, color: t.green }}>${fl.price.toLocaleString()}</span>}
+                              {/* Airplane icon */}
+                              <div style={{
+                                width: 38, height: 38, borderRadius: '50%', flexShrink: 0,
+                                background: dark ? 'rgba(255,255,255,0.07)' : 'rgba(74,62,48,0.06)',
+                                display: 'flex', alignItems: 'center', justifyContent: 'center',
+                                color: isSelected ? t.accent : t.muted,
+                              }}>
+                                <Icons.Flight size={17} />
+                              </div>
+                              {/* Info */}
+                              <div style={{ flex: 1, minWidth: 0 }}>
+                                <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', marginBottom: 2 }}>
+                                  <span style={{ fontSize: 14, fontWeight: 700, color: t.text }}>{fl.airline || 'Flight'}</span>
+                                  {fl.isCheapest && <span style={{ padding: '2px 7px', borderRadius: 20, fontSize: 10, fontWeight: 700, background: dark ? 'rgba(76,195,138,0.12)' : 'rgba(44,122,85,0.09)', color: t.green, border: `1px solid ${t.green}35` }}>BEST PRICE</span>}
+                                  {fl.isFastest && <span style={{ padding: '2px 7px', borderRadius: 20, fontSize: 10, fontWeight: 700, background: t.accentGlow, color: t.accent, border: `1px solid ${t.accent}35` }}>FASTEST</span>}
                                 </div>
-                                {/* Row 2: origin → destination */}
-                                <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 6 }}>
-                                  <div>
-                                    <div style={{ fontSize: 22, fontWeight: 700, color: t.text, letterSpacing: '-0.02em' }}>{route.origin}</div>
-                                    {fl.departureTime && <div style={{ fontSize: 12, color: t.muted, marginTop: 2 }}>{fl.departureTime}</div>}
-                                  </div>
-                                  <div style={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 2 }}>
-                                    {fl.duration && <span style={{ fontSize: 11.5, fontWeight: 600, color: t.muted }}>{fl.duration}</span>}
-                                    <div style={{ width: '100%', display: 'flex', alignItems: 'center' }}>
-                                      <div style={{ flex: 1, height: 1.5, borderTop: `1.5px dashed ${t.border}` }} />
-                                      <span style={{ padding: '0 6px', color: t.accent }}><Icons.Flight size={14} /></span>
-                                      <div style={{ flex: 1, height: 1.5, borderTop: `1.5px dashed ${t.border}` }} />
-                                    </div>
-                                    <span style={{ fontSize: 11, color: t.muted }}>{stops}</span>
-                                  </div>
-                                  <div style={{ textAlign: 'right' }}>
-                                    <div style={{ fontSize: 22, fontWeight: 700, color: t.text, letterSpacing: '-0.02em' }}>{route.destination}</div>
-                                    {fl.arrivalTime && <div style={{ fontSize: 12, color: t.muted, marginTop: 2 }}>{fl.arrivalTime}</div>}
-                                  </div>
+                                <div style={{ fontSize: 12, color: t.muted }}>
+                                  {[fl.duration, stopsLabel, via].filter(Boolean).join(' · ')}
                                 </div>
-                                {/* Divider + footer */}
-                                {(fl.airline || fl.flightNumber) && (
+                              </div>
+                              {/* Price + Book */}
+                              <div style={{ textAlign: 'right', flexShrink: 0 }}>
+                                {fl.price != null && (
                                   <>
-                                    <div style={{ height: 1, background: t.border, margin: '12px 0' }} />
-                                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                                      <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, color: t.muted }}>
-                                        <Icons.Flight size={12} />
-                                        <span>{[fl.airline, fl.flightNumber].filter(Boolean).join(' · ')}</span>
-                                      </div>
-                                      <a href={fl.bookingUrl} target="_blank" rel="noopener noreferrer"
-                                        onClick={e => e.stopPropagation()}
-                                        style={{ fontSize: 12, fontWeight: 700, color: '#fff', textDecoration: 'none', padding: '6px 14px', borderRadius: 999, background: t.accent }}>
-                                        Book →
-                                      </a>
-                                    </div>
+                                    <div style={{ fontSize: 17, fontWeight: 800, color: isSelected ? t.green : t.text }}>${fl.price.toLocaleString()}</div>
+                                    <div style={{ fontSize: 10, color: t.muted, marginBottom: 6 }}>per person</div>
                                   </>
                                 )}
+                                <a
+                                  href={bookUrl}
+                                  target="_blank" rel="noopener noreferrer"
+                                  onClick={e => e.stopPropagation()}
+                                  style={{
+                                    fontSize: 11.5, fontWeight: 700, textDecoration: 'none',
+                                    padding: '5px 12px', borderRadius: 999, display: 'inline-block',
+                                    ...(isSelected
+                                      ? { background: t.accent, color: '#fff', border: 'none' }
+                                      : { background: 'transparent', color: t.text, border: `1.5px solid ${t.border}` }),
+                                  }}
+                                >
+                                  Book ↗
+                                </a>
                               </div>
                             </div>
                           );
@@ -3074,87 +3086,99 @@ export default function App() {
                     {/* STAY */}
                     {panel === 'stay' && (
                       <div className="fade-up" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+                        {/* Header */}
+                        <div>
+                          <div style={{ fontSize: 20, fontWeight: 700, color: t.text, fontFamily: "'Newsreader', Georgia, serif" }}>Where you'll stay</div>
+                          {plan.hotels.length > 0 && budget.nights > 0 && (
+                            <div style={{ fontSize: 12, color: t.muted, marginTop: 2 }}>{budget.nights} nights · pick one to set your budget</div>
+                          )}
+                        </div>
                         {!plan.hotels.length && (
                           <div style={{ color: t.muted, fontSize: 13, textAlign: 'center', padding: 20 }}>No hotel data available.</div>
                         )}
-                        {plan.hotels.map((hotel, i) => {
-                          const total = hotel.pricePerNight && budget.nights ? hotel.pricePerNight * budget.nights : 0;
-                          const ratingDisplay = hotel.rating != null ? Number(hotel.rating).toFixed(1) : null;
-                          const starsDisplay = hotel.stars ? '★'.repeat(Math.min(hotel.stars, 5)) : null;
-                          const amenities = hotel.amenities.slice(0, 4);
-                          return (
-                            <div
-                              key={`${hotel.name || 'hotel'}-${i}`}
-                              style={{
-                                borderRadius: 16, border: `1px solid ${i === selectedHotelIdx ? t.gold : t.border}`,
-                                overflow: 'hidden', background: t.surface, cursor: 'pointer',
-                                transition: 'border-color 0.15s, transform 0.15s, box-shadow 0.15s',
-                              }}
-                              onClick={() => { setSelectedHotelIdx(i); setActiveCard(null); }}
-                              onMouseEnter={e => { e.currentTarget.style.borderColor = t.gold; e.currentTarget.style.transform = 'translateY(-1px)'; e.currentTarget.style.boxShadow = dark ? '0 10px 22px rgba(0,0,0,.22)' : '0 10px 22px rgba(60,45,30,.08)'; }}
-                              onMouseLeave={e => { e.currentTarget.style.borderColor = i === selectedHotelIdx ? t.gold : t.border; e.currentTarget.style.transform = 'none'; e.currentTarget.style.boxShadow = 'none'; }}
-                            >
-                              {/* Striped photo placeholder */}
-                              <div style={{
-                                height: 84, position: 'relative', overflow: 'hidden',
-                                background: `repeating-linear-gradient(45deg, ${dark ? 'rgba(255,255,255,0.04)' : 'rgba(74,62,48,0.07)'} 0, ${dark ? 'rgba(255,255,255,0.04)' : 'rgba(74,62,48,0.07)'} 1px, transparent 0, transparent 50%)`,
-                                backgroundSize: '8px 8px',
-                                backgroundColor: dark ? 'rgba(20,26,38,0.6)' : 'rgba(244,238,230,0.7)',
-                              }}>
-                                <span style={{ position: 'absolute', top: '50%', left: '50%', transform: 'translate(-50%,-50%)', fontSize: 11, color: t.muted, fontWeight: 500, opacity: 0.7 }}>hotel photo</span>
-                              </div>
-                              {/* Body */}
-                              <div style={{ padding: '16px 18px' }}>
-                                {/* Name + rating */}
-                                <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 12, marginBottom: 6 }}>
-                                  <div style={{ fontSize: 19, fontWeight: 600, fontFamily: "'Newsreader', Georgia, serif", color: t.text, lineHeight: 1.25 }}>{hotel.name || `Hotel ${i + 1}`}</div>
-                                  <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 4, flexShrink: 0 }}>
-                                    {i === selectedHotelIdx && (
-                                      <div style={{ padding: '3px 9px', borderRadius: 20, background: dark ? 'rgba(76,195,138,0.12)' : 'rgba(44,122,85,0.09)', color: t.green, border: `1px solid ${t.green}35`, fontSize: 10, fontWeight: 700, display: 'flex', alignItems: 'center', gap: 4 }}>
-                                        <Icons.Check size={10} /> Selected
+                        {/* 2-column grid */}
+                        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+                          {plan.hotels.map((hotel, i) => {
+                            const isSelected = i === selectedHotelIdx;
+                            const pricePerNight = hotel.pricePerNight;
+                            const total = pricePerNight && budget.nights ? pricePerNight * budget.nights : getHotelTotal(hotel, budget.nights);
+                            const stars = hotel.stars ? Math.min(Math.round(hotel.stars), 5) : null;
+                            const bookUrl = hotel.bookingUrl || buildHotelBookingUrl(hotel, cleanDest, agentState.trip_context || {});
+                            return (
+                              <div
+                                key={`${hotel.name || 'hotel'}-${i}`}
+                                onClick={() => { setSelectedHotelIdx(i); setActiveCard(null); }}
+                                style={{
+                                  borderRadius: 14, border: `1.5px solid ${isSelected ? t.accent : t.border}`,
+                                  background: t.surface, cursor: 'pointer', overflow: 'hidden',
+                                  transition: 'border-color 0.15s',
+                                }}
+                              >
+                                {/* Photo placeholder */}
+                                <div style={{
+                                  height: 76,
+                                  background: `repeating-linear-gradient(45deg, ${dark ? 'rgba(255,255,255,0.04)' : 'rgba(74,62,48,0.07)'} 0, ${dark ? 'rgba(255,255,255,0.04)' : 'rgba(74,62,48,0.07)'} 1px, transparent 0, transparent 50%)`,
+                                  backgroundSize: '8px 8px',
+                                  backgroundColor: dark ? 'rgba(20,26,38,0.6)' : 'rgba(244,238,230,0.7)',
+                                  display: 'flex', alignItems: 'center', justifyContent: 'center',
+                                }}>
+                                  <span style={{ fontSize: 10, color: t.muted, opacity: 0.6 }}>{hotel.name} photo</span>
+                                </div>
+                                {/* Body */}
+                                <div style={{ padding: '12px 13px' }}>
+                                  {/* Name + check */}
+                                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 5, gap: 6 }}>
+                                    <div style={{ fontSize: 13, fontWeight: 700, color: t.text, lineHeight: 1.3 }}>
+                                      {hotel.name || `Hotel ${i + 1}`}
+                                    </div>
+                                    {isSelected && (
+                                      <div style={{ width: 18, height: 18, borderRadius: '50%', background: t.accent, display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
+                                        <span style={{ color: '#fff', fontSize: 10, lineHeight: 1 }}>✓</span>
                                       </div>
                                     )}
-                                    {ratingDisplay && (
-                                      <div style={{ padding: '4px 10px', borderRadius: 20, background: t.goldSoft, color: t.gold, fontSize: 12, fontWeight: 700, display: 'flex', alignItems: 'center', gap: 4 }}>
-                                        ★ {ratingDisplay}
-                                      </div>
-                                    )}
-                                    {starsDisplay && !ratingDisplay && (
-                                      <div style={{ fontSize: 12, color: t.gold, letterSpacing: 1 }}>{starsDisplay}</div>
-                                    )}
                                   </div>
-                                </div>
-                                {/* Location */}
-                                {hotel.area && (
-                                  <div style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 12.5, color: t.muted, marginBottom: 12 }}>
-                                    <Icons.Pin size={11} /> {hotel.area}
-                                  </div>
-                                )}
-                                {/* Amenity chips */}
-                                {amenities.length > 0 && (
-                                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 14 }}>
-                                    {amenities.map(a => (
-                                      <span key={a} style={{ padding: '4px 10px', borderRadius: 20, border: `1px solid ${t.border}`, fontSize: 11.5, color: t.muted, fontWeight: 500 }}>{a}</span>
-                                    ))}
-                                  </div>
-                                )}
-                                {/* Price footer */}
-                                <div style={{ height: 1, background: t.border, margin: '0 0 12px' }} />
-                                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
-                                  <div style={{ fontSize: 12.5, color: t.muted }}>
-                                    {hotel.pricePerNight ? `$${hotel.pricePerNight.toLocaleString()} / night × ${budget.nights} nights` : `${budget.nights} nights`}
-                                  </div>
-                                  <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-                                    {total > 0 && <div style={{ fontSize: 17, fontWeight: 800, color: t.gold }}>${total.toLocaleString()}</div>}
-                                    <a href={hotel.bookingUrl} target="_blank" rel="noopener noreferrer" onClick={e => e.stopPropagation()} style={{ fontSize: 11.5, color: '#fff', textDecoration: 'none', fontWeight: 700, padding: '6px 12px', borderRadius: 999, background: t.gold, whiteSpace: 'nowrap' }}>
-                                      Book
-                                    </a>
-                                  </div>
+                                  {/* Location */}
+                                  {hotel.area && (
+                                    <div style={{ display: 'flex', alignItems: 'center', gap: 3, fontSize: 11, color: t.muted, marginBottom: 5 }}>
+                                      <Icons.Pin size={10} /> {hotel.area}
+                                    </div>
+                                  )}
+                                  {/* Stars */}
+                                  {stars && (
+                                    <div style={{ fontSize: 11, color: t.gold, marginBottom: 7, letterSpacing: 1 }}>
+                                      {'★'.repeat(stars)}{'☆'.repeat(5 - stars)}
+                                    </div>
+                                  )}
+                                  {/* Price */}
+                                  {pricePerNight > 0 && (
+                                    <div style={{ marginBottom: 2 }}>
+                                      <span style={{ fontSize: 17, fontWeight: 700, color: t.text }}>${pricePerNight.toLocaleString()}</span>
+                                      <span style={{ fontSize: 11, color: t.muted }}> / night</span>
+                                    </div>
+                                  )}
+                                  {total > 0 && budget.nights > 0 && (
+                                    <div style={{ fontSize: 11, color: t.muted, marginBottom: 10 }}>
+                                      ${total.toLocaleString()} for {budget.nights} nights
+                                    </div>
+                                  )}
+                                  {/* Book button */}
+                                  <a
+                                    href={bookUrl}
+                                    target="_blank" rel="noopener noreferrer"
+                                    onClick={e => e.stopPropagation()}
+                                    style={{
+                                      display: 'block', textAlign: 'center', padding: '7px 0',
+                                      borderRadius: 8, border: `1.5px solid ${t.border}`,
+                                      fontSize: 11, fontWeight: 600, color: t.text, textDecoration: 'none',
+                                    }}
+                                  >
+                                    Book on Booking.com ↗
+                                  </a>
                                 </div>
                               </div>
-                            </div>
-                          );
-                        })}
+                            );
+                          })}
+                        </div>
                       </div>
                     )}
 
@@ -3164,11 +3188,14 @@ export default function App() {
                       const selectedHotelCost = selectedHotel && selectedHotel.pricePerNight && budget.nights
                         ? selectedHotel.pricePerNight * budget.nights
                         : budget.hotelCost;
-                      // Live total recalcs whenever the user picks a different hotel
-                      const liveTotal = budget.flightCost + selectedHotelCost + budget.activitiesCost;
+                      const sortedFlights = [...plan.flights].sort((a, b) => (a.price ?? Infinity) - (b.price ?? Infinity));
+                      const selectedFlight = sortedFlights[selectedFlightIdx];
+                      const selectedFlightCost = selectedFlight?.price ? selectedFlight.price * (travelerCount || 1) : budget.flightCost;
+                      // Live total recalcs whenever the user picks a different flight or hotel
+                      const liveTotal = selectedFlightCost + selectedHotelCost + budget.activitiesCost;
                       const displayTotal = liveTotal > 0 ? liveTotal : budget.total;
                       const segs = [
-                        { label: 'Flights', cost: budget.flightCost, color: '#0d6e87' },
+                        { label: selectedFlight ? `${selectedFlight.airline || 'Flight'} · ${travelerCount || 1}p` : 'Flights', cost: selectedFlightCost, color: '#0d6e87' },
                         { label: selectedHotel ? `${selectedHotel.name} · ${budget.nights}n` : `Stay · ${budget.nights} nights`, cost: selectedHotelCost, color: '#a9712f' },
                         { label: 'Experiences', cost: budget.activitiesCost, color: '#2c7a55' },
                       ].filter(s => s.cost > 0);
@@ -3176,10 +3203,10 @@ export default function App() {
                       const liveDelta = budget.budget > 0 ? budget.budget - displayTotal : 0;
                       const isUnder = budget.budget > 0 && liveDelta > 0;
                       const isOver  = budget.budget > 0 && liveDelta < 0;
-                      // Per-hotel affordability: hotel is unaffordable if flights+hotel > total budget
+                      // Per-hotel affordability: hotel is unaffordable if selected-flight+hotel > total budget
                       const isHotelUnaffordable = (h) => {
                         if (!budget.budget || !h.pricePerNight || !budget.nights) return false;
-                        return budget.flightCost + h.pricePerNight * budget.nights > budget.budget;
+                        return selectedFlightCost + h.pricePerNight * budget.nights > budget.budget;
                       };
                       return (
                         <div className="fade-up" style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
@@ -3187,8 +3214,8 @@ export default function App() {
                           <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between' }}>
                             <div>
                               <span style={{ fontSize: 13, fontWeight: 600, color: t.muted }}>Estimated total</span>
-                              {plan.hotels.length > 1 && (
-                                <div style={{ fontSize: 11, color: t.muted, marginTop: 2 }}>Updates when you pick a hotel in Stay tab</div>
+                              {(plan.hotels.length > 1 || plan.flights.length > 1) && (
+                                <div style={{ fontSize: 11, color: t.muted, marginTop: 2 }}>Updates when you pick a flight or hotel</div>
                               )}
                             </div>
                             <div style={{ textAlign: 'right' }}>
@@ -3223,41 +3250,6 @@ export default function App() {
                                   <span style={{ fontSize: 11.5, color: t.muted, minWidth: 36, textAlign: 'right' }}>{Math.round(s.cost / totalForBar * 100)}%</span>
                                 </div>
                               ))}
-                            </div>
-                          )}
-                          {/* Hotel selector — pick which hotel's cost to use */}
-                          {plan.hotels.length > 1 && (
-                            <div style={{ borderRadius: 12, border: `1px solid ${t.border}`, background: t.surface, overflow: 'hidden' }}>
-                              <div style={{ fontSize: 11, fontWeight: 700, letterSpacing: '0.08em', color: t.muted, textTransform: 'uppercase', padding: '10px 14px 6px' }}>Hotel selection</div>
-                              {plan.hotels.map((h, i) => {
-                                const hotelTotal = h.pricePerNight && budget.nights ? h.pricePerNight * budget.nights : 0;
-                                const unaffordable = isHotelUnaffordable(h);
-                                const isSelected = i === selectedHotelIdx;
-                                return (
-                                  <div
-                                    key={`bh-${i}`}
-                                    onClick={() => setSelectedHotelIdx(i)}
-                                    style={{
-                                      display: 'flex', alignItems: 'center', gap: 10, padding: '10px 14px',
-                                      cursor: 'pointer', borderTop: i > 0 ? `1px solid ${t.border}` : 'none',
-                                      background: isSelected ? t.accentGlow : 'transparent',
-                                      opacity: unaffordable ? 0.55 : 1,
-                                      transition: 'background 0.15s',
-                                    }}
-                                  >
-                                    <div style={{ width: 18, height: 18, borderRadius: '50%', border: `2px solid ${isSelected ? t.accent : t.border}`, background: isSelected ? t.accent : 'transparent', flexShrink: 0, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-                                      {isSelected && <div style={{ width: 7, height: 7, borderRadius: '50%', background: dark ? '#111622' : '#fff' }} />}
-                                    </div>
-                                    <span style={{ flex: 1, fontSize: 13, color: t.text, fontWeight: isSelected ? 600 : 400, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{h.name || `Hotel ${i + 1}`}</span>
-                                    {unaffordable && (
-                                      <span style={{ fontSize: 10.5, fontWeight: 700, color: t.red, padding: '2px 7px', borderRadius: 20, border: `1px solid ${t.red}40`, background: dark ? 'rgba(224,122,96,0.1)' : 'rgba(176,74,48,0.07)', flexShrink: 0 }}>Over budget</span>
-                                    )}
-                                    {hotelTotal > 0 && (
-                                      <span style={{ fontSize: 13, fontWeight: 700, color: unaffordable ? t.red : t.gold, flexShrink: 0 }}>${hotelTotal.toLocaleString()}</span>
-                                    )}
-                                  </div>
-                                );
-                              })}
                             </div>
                           )}
                           {/* Under / over budget callout */}

@@ -142,7 +142,7 @@ def fetch_activities(city: str) -> str:
         SELECT name, category, price
         FROM activities
         WHERE LOWER(city) = ?
-        ORDER BY price ASC LIMIT 10
+        ORDER BY price ASC LIMIT 30
     """
     results = _run_query(query, (city.strip().lower(),))
     if isinstance(results, str):
