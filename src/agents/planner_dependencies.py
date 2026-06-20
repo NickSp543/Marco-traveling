@@ -374,10 +374,11 @@ def _missing_field_question(field_name: str) -> str:
             "such as TLV, JFK, or LHR."
         ),
         "origin_country": (
-            "What is your passport/origin country for visa requirements?"
+            "Which country's passport will you be travelling on? I need your "
+            "citizenship to check visa requirements correctly."
         ),
         "destination_city": (
-            "Which supported city should I plan for: Paris, London, Tokyo, New York, or Berlin?"
+            "Which supported city should I plan for: Tel Aviv, New York, London, Paris, Berlin, or Tokyo?"
         ),
         "duration_days": "How many days should the trip be?",
         "total_budget": "What total budget should I use for the trip, in USD?",

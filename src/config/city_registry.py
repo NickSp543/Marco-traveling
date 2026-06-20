@@ -11,7 +11,7 @@ from typing import Dict, FrozenSet
 
 # Canonical city names (title-cased).
 SUPPORTED_CITIES: FrozenSet[str] = frozenset({
-    "Paris", "London", "Tokyo", "New York", "Berlin",
+    "Paris", "London", "Tokyo", "New York", "Berlin", "Tel Aviv",
 })
 
 # Keyword → canonical city name (lowercase keys for case-insensitive matching).
@@ -21,6 +21,9 @@ CITY_KEYWORDS: Dict[str, str] = {
     "tokyo":    "Tokyo",
     "new york": "New York",
     "berlin":   "Berlin",
+    "tel aviv": "Tel Aviv",
+    "tel-aviv": "Tel Aviv",
+    "telaviv":  "Tel Aviv",
 }
 
 # ── City → destination country ────────────────────────────────────────────────
@@ -31,6 +34,7 @@ COUNTRY_BY_CITY: Dict[str, str] = {
     "Tokyo":    "Japan",
     "New York": "United States",
     "Berlin":   "Germany",
+    "Tel Aviv": "Israel",
 }
 
 # ── City ↔ primary IATA airport code ─────────────────────────────────────────
@@ -91,6 +95,7 @@ CURRENCY_BY_CITY: Dict[str, str] = {
     "berlin":   "EUR",
     "tokyo":    "JPY",
     "new york": "USD",
+    "tel aviv": "ILS",
 }
 
 # ── Origin/passport country → home currency ──────────────────────────────────

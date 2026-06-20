@@ -29,6 +29,7 @@ from src.api.validation import (
 from src.api.auth import (
     current_user, require_session_owner, assert_session_owner, issue_session_cookie,
     list_owned_sessions, delete_owned_session, require_admin,
+    enforce_owner_quota, stream_slot, new_session_id,
 )
 from src.utils.timing import set_request, record
 import time as _time
@@ -182,18 +183,61 @@ app.add_middleware(
     allow_headers=["Content-Type", "Authorization"],
 )
 
+# ── Security headers (red-team UI#4 — clickjacking / MIME-sniff / referrer) ────
+# The app previously registered ONLY CORS, so the SPA could be framed
+# (clickjacking) and responses could be MIME-sniffed. This middleware stamps the
+# standard browser-hardening headers on every response. CSP `frame-ancestors
+# 'none'` is the modern X-Frame-Options; both are sent for older browsers. HSTS
+# is only emitted when cookies are served over HTTPS (cookie_secure) to avoid
+# breaking plain-HTTP dev.
+@app.middleware("http")
+async def _security_headers(request: Request, call_next):
+    response = await call_next(request)
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("Referrer-Policy", "no-referrer")
+    response.headers.setdefault(
+        "Content-Security-Policy",
+        "default-src 'self'; frame-ancestors 'none'; base-uri 'self'; "
+        "object-src 'none'",
+    )
+    response.headers.setdefault(
+        "Permissions-Policy", "geolocation=(), microphone=(), camera=()"
+    )
+    if settings.cookie_secure:
+        response.headers.setdefault(
+            "Strict-Transport-Security", "max-age=31536000; includeSubDomains"
+        )
+    return response
+
 # ── Request Models ────────────────────────────────────────────────────────────
 # ChatRequest / ResumeRequest / RenameRequest are imported from src.api.validation
 # (Vector 2 — strict length/type/enum constraints enforced before the graph runs).
 
 # ── POST /auth/session — issue signed HTTP-only cookie (Vector 3) ─────────────
 @app.post("/auth/session")
-def auth_session(body: AuthRequest, response: Response):
+@limiter.limit("5/minute")
+def auth_session(request: Request, body: AuthRequest, response: Response):
     """Exchange a Google credential OR a guest flag for a signed, HTTP-only
     session cookie. Every visitor (Google or guest) gets a `sub`; guests get a
-    server-minted `guest_<uuid>`. The credential is never echoed back."""
+    server-minted `guest_<uuid>`. The credential is never echoed back.
+
+    Red-team hardening: rate-limited (5/min, was unlimited → session-exhaustion
+    vector) and Turnstile-gated (bot abuse) at the identity-minting boundary.
+    Also returns a server-minted `session_id` (red-team 3.2) so the client can
+    use an unguessable id instead of choosing its own (squatting defence).
+    """
+    _verify_captcha(
+        request.query_params.get("captcha"),
+        request.client.host if request.client else None,
+    )
     sub = issue_session_cookie(response, credential=body.credential, guest=body.guest)
-    return {"status": "ok", "authenticated": True, "guest": sub.startswith("guest_")}
+    return {
+        "status": "ok",
+        "authenticated": True,
+        "guest": sub.startswith("guest_"),
+        "session_id": new_session_id(),
+    }
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
 def _get_db_connection():
@@ -265,7 +309,8 @@ def _get_cache_matched_query(state) -> str:
 # ── POST /chat ────────────────────────────────────────────────────────────────
 @app.post("/chat")
 @limiter.limit("10/minute")
-def chat(request: Request, body: ChatRequest, user_sub: str = Depends(current_user)):
+def chat(request: Request, body: ChatRequest, user_sub: str = Depends(current_user),
+         _quota: str = Depends(enforce_owner_quota)):
     import logging
     logger = logging.getLogger(__name__)
     if travel_graph is None:
@@ -326,7 +371,8 @@ def chat(request: Request, body: ChatRequest, user_sub: str = Depends(current_us
 @limiter.limit("10/minute")
 def chat_stream(request: Request, session_id: SessionIdPath, message: MessageQuery,
                 captcha: CaptchaQuery = None,
-                _owner: str = Depends(require_session_owner)):
+                _owner: str = Depends(require_session_owner),
+                user_sub: str = Depends(enforce_owner_quota)):
     # Vector 3: require_session_owner enforces that the cookie's `sub` owns this
     # session (claim-on-first-use) BEFORE any work — blocks IDOR on the SSE path.
     # Vector 4: verify the captcha + apply the rate limit at connection
@@ -343,6 +389,13 @@ def chat_stream(request: Request, session_id: SessionIdPath, message: MessageQue
         "planner_task_results": {},
         "over_budget": False,
     }
+
+    # UI#6 — bound concurrent SSE streams per identity. Acquire BEFORE the 200
+    # response so an over-cap caller gets a clean 429 (not a half-open stream);
+    # the generator's finally releases the slot on normal completion AND on the
+    # GeneratorExit a client disconnect raises, so a dropped tab cannot leak it.
+    _slot = stream_slot(user_sub)
+    _slot.__enter__()
 
     def event_generator():
         req_id = f"{session_id}:{int(_time.time())}"
@@ -376,6 +429,10 @@ def chat_stream(request: Request, session_id: SessionIdPath, message: MessageQue
             import logging
             logging.getLogger(__name__).error("CHAT_STREAM_ERROR: %s", e, exc_info=True)
             yield f"data: {json.dumps({'type': 'error', 'reply': 'An internal error occurred while processing your request.'})}\n\n"
+        finally:
+            # Always release the concurrency slot — normal exit, client disconnect
+            # (GeneratorExit), or error. Prevents SSE connection-slot leakage.
+            _slot.__exit__(None, None, None)
 
     return StreamingResponse(
         event_generator(),
@@ -387,7 +444,8 @@ def chat_stream(request: Request, session_id: SessionIdPath, message: MessageQue
 @app.post("/session/{session_id}/resume")
 @limiter.limit("10/minute")
 def resume_session(request: Request, session_id: SessionIdPath, body: ResumeRequest,
-                   _owner: str = Depends(require_session_owner)):
+                   _owner: str = Depends(require_session_owner),
+                   _quota: str = Depends(enforce_owner_quota)):
     # Finding 5: rate-limited — resume drives the graph (LLM/Serper spend), so it
     # belongs with the other budget-spending routes. `request: Request` is the
     # Starlette object slowapi keys on; the validated body is now `body`.

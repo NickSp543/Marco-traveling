@@ -171,6 +171,16 @@ def create_travel_db() -> None:
         ("NRT", "New York", "Japan Airlines",  860, "JL004"),
         ("NRT", "New York", "United",          900, "UA838"),
         ("NRT", "Berlin",   "Lufthansa",       730, "LH797"),
+        ("NRT", "Tel Aviv", "El Al",           980, "LY098"),
+        # To TLV (Tel Aviv) — inbound, so Tel Aviv works as a destination too
+        ("JFK", "Tel Aviv", "El Al",           780, "LY002"),
+        ("JFK", "Tel Aviv", "United",          830, "UA090"),
+        ("LHR", "Tel Aviv", "El Al",           420, "LY316"),
+        ("LHR", "Tel Aviv", "British Airways", 450, "BA165"),
+        ("CDG", "Tel Aviv", "Air France",      400, "AF1620"),
+        ("CDG", "Tel Aviv", "El Al",           430, "LY324"),
+        ("BER", "Tel Aviv", "Lufthansa",       320, "LH690"),
+        ("BER", "Tel Aviv", "easyJet",         180, "U24862"),
     ]
     cursor.executemany(
         "INSERT INTO flights (origin, destination, airline, price, flight_number) VALUES (?,?,?,?,?)",
@@ -190,6 +200,11 @@ def create_travel_db() -> None:
         ("new york", "Broadway Hotel",        190, 3),
         ("berlin",   "Berlin Central Hostel",  40, 1),
         ("berlin",   "Hilton Berlin",         220, 4),
+        ("tel aviv", "Abraham Hostel Tel Aviv", 60, 2),
+        ("tel aviv", "Sea Executive Suites",  150, 3),
+        ("tel aviv", "Hotel Montefiore",      300, 4),
+        ("tel aviv", "Dan Tel Aviv",          380, 5),
+        ("tel aviv", "The Norman",            520, 5),
     ]
     cursor.executemany(
         "INSERT INTO hotels (city, name, price_per_night, stars) VALUES (?,?,?,?)",
@@ -208,6 +223,11 @@ def create_travel_db() -> None:
         ("new york", "Statue of Liberty",   "Sightseeing",   25),
         ("berlin",   "Berlin Wall Tour",    "History",       15),
         ("berlin",   "Techno Club Entry",   "Nightlife",     25),
+        ("tel aviv", "Old Jaffa & Flea Market",       "Culture",      0),
+        ("tel aviv", "Carmel Market (Shuk HaCarmel)", "Food",         0),
+        ("tel aviv", "Tel Aviv Beaches & Promenade",  "Beach",        0),
+        ("tel aviv", "ANU Museum of the Jewish People","Culture",     18),
+        ("tel aviv", "Bauhaus White City Tour",       "Architecture", 25),
     ]
     cursor.executemany(
         "INSERT INTO activities (city, name, category, price) VALUES (?,?,?,?)",
@@ -251,6 +271,14 @@ def create_travel_db() -> None:
         ("japan",  "uk",       "No visa required for tourism up to 6 months."),
         ("japan",  "usa",      "ESTA authorization required — apply online before travel."),
         ("japan",  "germany",  "No visa required for tourism up to 90 days (Schengen)."),
+        # Destination: Israel (Tel Aviv)
+        ("usa",    "israel",   "No visa required for tourism up to 90 days. ETA-IL electronic authorization required before travel."),
+        ("uk",     "israel",   "No visa required for tourism up to 90 days. ETA-IL electronic authorization required before travel."),
+        ("france", "israel",   "No visa required for tourism up to 90 days. ETA-IL electronic authorization required before travel."),
+        ("germany","israel",   "No visa required for tourism up to 90 days. ETA-IL electronic authorization required before travel."),
+        ("japan",  "israel",   "No visa required for tourism up to 90 days. ETA-IL electronic authorization required before travel."),
+        ("india",  "israel",   "Visa required. Apply for an Israeli tourist visa (B/2) or eVisa before travel."),
+        ("israel", "israel",   "Domestic travel — no visa required."),
     ]
     cursor.executemany(
         "INSERT INTO visa_requirements (origin_country, destination_country, requirement) VALUES (?,?,?)",
@@ -279,6 +307,10 @@ def create_travel_db() -> None:
         ("berlin",   "march",    7,  "Cold to mild, early spring",            "low"),
         ("berlin",   "june",     22, "Warm and sunny, festival season",       "low"),
         ("berlin",   "september",18, "Mild and pleasant",                     "low"),
+        ("tel aviv", "december", 15, "Mild winter, occasional rain showers",  "medium"),
+        ("tel aviv", "march",    18, "Warm spring, mostly sunny",             "low"),
+        ("tel aviv", "june",     28, "Hot and humid, peak beach season",      "very low"),
+        ("tel aviv", "september",28, "Hot, warm sea, long sunny days",        "very low"),
     ]
     cursor.executemany(
         "INSERT INTO weather (city, month, avg_temp_c, description, rainfall) VALUES (?,?,?,?,?)",
@@ -307,6 +339,11 @@ def create_travel_db() -> None:
         ("berlin",   "Curry 36",                "Street Food",  "$",    0, 4.4),
         ("berlin",   "Borchardt",               "European",     "$$$",  0, 4.3),
         ("berlin",   "Mogg Deli",               "Jewish Deli",  "$$",   1, 4.5),
+        ("tel aviv", "Abu Hassan (Ali Karavan)","Hummus",       "$",    0, 4.6),
+        ("tel aviv", "Miznon",                  "Israeli/Street","$$",  0, 4.5),
+        ("tel aviv", "HaBasta",                 "Mediterranean","$$$",  0, 4.4),
+        ("tel aviv", "King Solomon Kosher Grill","Grill/Kosher","$$",   1, 4.2),
+        ("tel aviv", "Benedict",                "Breakfast",    "$$",   0, 4.3),
     ]
     cursor.executemany(
         "INSERT INTO restaurants (city, name, cuisine, price_range, kosher, rating) VALUES (?,?,?,?,?,?)",
@@ -334,6 +371,11 @@ def create_travel_db() -> None:
         ("berlin",   "S-Bahn",       "Surface rail, connects suburbs",                  "$3–4/ride",   "Same ticket as U-Bahn — zone system applies."),
         ("berlin",   "Tram",         "Mainly in east Berlin",                           "$3–4/ride",   "Useful for Prenzlauer Berg and Mitte."),
         ("berlin",   "Taxi/Uber",    "Taxis metered, Uber available",                   "$10–25/trip", "Taxis mandatory at night if no other option."),
+        ("tel aviv", "Light Rail (Red Line)", "Tram line across the metro area",        "$1.5–2/ride", "Use a Rav-Kav card or app. Does not run on Shabbat."),
+        ("tel aviv", "Bus",          "Extensive Dan network across the city",           "$1.5–3/ride", "Rav-Kav card or app; very limited service on Shabbat."),
+        ("tel aviv", "Sherut (shared taxi)", "Fixed-route minibuses",                   "$2–4/ride",   "Cash only — the main public option that runs on Shabbat."),
+        ("tel aviv", "Bike/Scooter share", "City bikes & e-scooters",                   "$1–5/ride",   "Great along the beachfront promenade (Tayelet)."),
+        ("tel aviv", "Taxi/Gett",    "Metered taxis and the Gett app",                  "$8–20/trip",  "Insist on the meter ('moneh') or use the Gett app."),
     ]
     cursor.executemany(
         "INSERT INTO local_transport (city, mode, description, price_range, tip) VALUES (?,?,?,?,?)",
@@ -362,6 +404,10 @@ def create_travel_db() -> None:
         ("berlin",   "S-Bahn S9",   "45 min",  "$4",    "BER → city. Slower but stops at more stations."),
         ("berlin",   "Taxi",         "40 min",  "$35–50","Metered, queue at airport taxi rank."),
         ("berlin",   "Uber",         "40 min",  "$30–45","Available at BER departures level."),
+        ("tel aviv", "Train",        "20 min",  "$5",    "Ben Gurion (TLV) → Tel Aviv HaShalom/Savidor. Fast; does not run on Shabbat."),
+        ("tel aviv", "Shuttle/Sherut","30 min", "$15",   "Shared shuttle to the city center, runs 24/7 including Shabbat."),
+        ("tel aviv", "Taxi",         "25 min",  "$35–45","Metered taxi from the airport rank; night surcharge applies."),
+        ("tel aviv", "Gett",         "25 min",  "$30–40","Book via the Gett app at the airport pickup area."),
     ]
     cursor.executemany(
         "INSERT INTO airport_transfers (city, mode, duration, price_usd, description) VALUES (?,?,?,?,?)",
@@ -391,6 +437,11 @@ def create_travel_db() -> None:
         ("berlin",   "december", "Christmas Markets",        "Market",    "Over 80 markets citywide. Gendarmenmarkt is the most famous."),
         ("berlin",   "march",    "Berlin Fashion Week",      "Fashion",   "International designers and local brands, early January/July."),
         ("berlin",   "september","Berlin Marathon",          "Sports",    "World Major marathon through city center, late September."),
+        ("tel aviv", "june",     "Tel Aviv Pride",           "Parade",    "One of the world's largest Pride parades, mid-June along the beachfront."),
+        ("tel aviv", "june",     "White Night (Laila Lavan)","Festival",  "All-night citywide arts and culture festival, late June."),
+        ("tel aviv", "march",    "Purim Street Parties",     "Festival",  "Citywide costume parties and parades, early-to-mid March."),
+        ("tel aviv", "september","Rosh Hashana Holidays",    "Cultural",  "Jewish New Year — many venues close; plan around the holiday dates."),
+        ("tel aviv", "december", "Hanukkah Festivities",     "Cultural",  "Menorah lightings and food festivals across the city in December."),
     ]
     cursor.executemany(
         "INSERT INTO events (city, month, name, category, description) VALUES (?,?,?,?,?)",

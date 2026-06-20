@@ -1034,12 +1034,24 @@ function looksLikeFullQuery(text) {
   return unique.size >= 2;
 }
 
+// The 5 cities offered in the start-of-chat pickers, with their primary airport.
+// Both destination AND origin are constrained to this list (the backend supports
+// flights only between supported cities); the origin step excludes whatever was
+// picked as the destination.
+const PICKER_CITIES = [
+  { city: 'Tel Aviv', code: 'TLV' },
+  { city: 'New York', code: 'JFK' },
+  { city: 'London',   code: 'LHR' },
+  { city: 'Paris',    code: 'CDG' },
+  { city: 'Berlin',   code: 'BER' },
+];
+
 const ONBOARDING_STEPS = [
   {
     key: 'destination',
     question: "Hi! I'm Marco — where would you like to travel?",
-    chips: ['Paris', 'Tokyo', 'New York', 'London', 'Berlin'],
-    placeholder: 'Type a city, or a full request like "5-day trip to Berlin from TLV, $2000"...',
+    chips: PICKER_CITIES.map(c => c.city),
+    placeholder: 'Pick a city, or type a full request like "5-day trip to Berlin from TLV, $2000"...',
   },
   {
     key: 'duration',
@@ -1049,9 +1061,22 @@ const ONBOARDING_STEPS = [
   },
   {
     key: 'departure',
-    question: 'Which airport will you fly from?',
-    chips: ['TLV (Tel Aviv)', 'JFK (New York)', 'LHR (London)', 'CDG (Paris)', 'BER (Berlin)'],
+    question: 'Which city will you fly from?',
+    // Dynamic: the same picker list MINUS the chosen destination (we don't plan a
+    // flight from a city to itself, and only these origins are supported).
+    chips: (d) => {
+      const dest = (d.destination || '').trim().toLowerCase();
+      return PICKER_CITIES
+        .filter(c => c.city.toLowerCase() !== dest)
+        .map(c => `${c.code} (${c.city})`);
+    },
     placeholder: 'e.g. TLV, JFK, LHR...',
+  },
+  {
+    key: 'passport',
+    question: 'Which passport will you travel on? (so I can check visa rules)',
+    chips: ['Israeli', 'American', 'British', 'French', 'German'],
+    placeholder: 'e.g. Israeli, American, German...',
   },
   {
     key: 'travelers',
@@ -1072,6 +1097,13 @@ const ONBOARDING_STEPS = [
     placeholder: 'e.g. kosher food, museums, hiking...',
   },
 ];
+
+// A step's `chips` may be a static array or a function of the answers so far
+// (e.g. the origin step depends on the chosen destination). Resolve to an array.
+function resolveChips(step, data = {}) {
+  if (!step) return undefined;
+  return typeof step.chips === 'function' ? step.chips(data) : step.chips;
+}
 
 function SidebarIconButton({ onClick, icon: Icon, title, t, dark }) {
   return (
@@ -1488,7 +1520,7 @@ export default function App() {
     setSecurityEvents([]); setUsedWebSource(false); setEnrichmentStatus('');
     setPanel('overview'); setActiveDay(1); setHoverStop(null); setSelectedStop(null); setSelectedFlightIdx(0); setSelectedHotelIdx(0);
     setObStep(0); setObData({});
-    setObMessages([{ role: 'assistant', content: ONBOARDING_STEPS[0].question, chips: ONBOARDING_STEPS[0].chips }]);
+    setObMessages([{ role: 'assistant', content: ONBOARDING_STEPS[0].question, chips: resolveChips(ONBOARDING_STEPS[0]) }]);
     setShowNextTrip(false);
   };
 
@@ -1760,7 +1792,7 @@ export default function App() {
       setObMessages([{
         role: 'assistant',
         content: ONBOARDING_STEPS[0].question,
-        chips: ONBOARDING_STEPS[0].chips,
+        chips: resolveChips(ONBOARDING_STEPS[0]),
       }]);
       setPrompt('');
       setShowNextTrip(false);
@@ -1796,7 +1828,7 @@ export default function App() {
         setObMessages(prev => [...prev,
           { role: 'user', content: answer },
           { role: 'assistant', content: frontendBlock },
-          { role: 'assistant', content: q, chips: step.chips },
+          { role: 'assistant', content: q, chips: resolveChips(step, obData) },
         ]);
         setPrompt('');
         return;
@@ -1818,7 +1850,7 @@ export default function App() {
             setObMessages(prev => [...prev,
               { role: 'user', content: answer },
               { role: 'assistant', content: vData.rejection_message || GUARD_INJECTION_MSG },
-              { role: 'assistant', content: q, chips: step.chips },
+              { role: 'assistant', content: q, chips: resolveChips(step, obData) },
             ]);
             setPrompt('');
             return;
@@ -1832,7 +1864,7 @@ export default function App() {
       const userMsg = { role: 'user', content: answer };
       setObMessages(prev => [...prev, userMsg, { role: 'assistant', content: 'Got it — planning your trip now...' }]);
       setObStep(ONBOARDING_STEPS.length);
-      const cityMatch = answer.match(/\b(Paris|London|Tokyo|New York|Berlin)\b/i);
+      const cityMatch = answer.match(/\b(Paris|London|Tokyo|New York|Berlin|Tel Aviv)\b/i);
       if (cityMatch) {
         setSessionNames(prev => {
           const updated = { ...prev, [activeSession]: cityMatch[0] };
@@ -1862,7 +1894,7 @@ export default function App() {
         })
       );
       const q = typeof next.question === 'function' ? next.question(safeData) : next.question;
-      setObMessages(prev => [...prev, userMsg, { role: 'assistant', content: q, chips: next.chips }]);
+      setObMessages(prev => [...prev, userMsg, { role: 'assistant', content: q, chips: resolveChips(next, safeData) }]);
       setObStep(nextIdx);
     } else {
       setObMessages(prev => [...prev, userMsg, { role: 'assistant', content: 'Perfect. Planning your trip now...' }]);
@@ -1880,9 +1912,12 @@ export default function App() {
       const travelerCount = parseTravelerCount(travelers);
       const prefs = (newData.preferences || '').includes('Skip') ? '' : (newData.preferences || '').trim();
       const budget = (newData.budget || '').replace('Flexible', '').trim();
+      // Passport nationality → origin_country on the backend (drives visa checks).
+      const passport = (newData.passport || '').trim();
       const parts = [`Plan a trip to ${dest}`];
       if (newData.duration) parts.push(`for ${newData.duration}`);
       if (airport) parts.push(`from ${airport}`);
+      if (passport) parts.push(`travelling on a ${passport} passport`);
       if (travelerCount) parts.push(`for ${travelerCount} travelers`);
       if (budget) parts.push(`with a budget of ${budget}`);
       if (prefs) parts.push(`Preferences: ${prefs}`);
@@ -2673,6 +2708,7 @@ export default function App() {
                       onChange={e => setPrompt(e.target.value)}
                       disabled={nodeState.isLoading || (graphPaused && (hasStartedChat || messages.length > 0))}
                       placeholder={
+                        nodeState.isLoading ? 'Marco is thinking… chat is locked until the answer is ready' :
                         graphPaused && (hasStartedChat || messages.length > 0) ? 'Review the plan above before continuing…' :
                         (!hasStartedChat && messages.length === 0 && obStep < ONBOARDING_STEPS.length) ? (ONBOARDING_STEPS[obStep]?.placeholder || 'Type your answer...') :
                         'Ask anything about your trip...'

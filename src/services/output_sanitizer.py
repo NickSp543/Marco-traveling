@@ -43,6 +43,20 @@ _HTML_TAG_RE = re.compile(
 # Inline event handlers (onerror=, onclick=, ...).
 _EVENT_HANDLER_RE = re.compile(r"(?i)\bon\w+\s*=\s*(['\"]).*?\1")
 
+# System-impersonation / in-UI phishing (red-team UI#5). Untrusted event/brewery/
+# web text can embed a line that LOOKS like official UI chrome ("System: your
+# payment is confirmed", "### ADMIN", "<<<OVERRIDE>>>") to socially-engineer the
+# user inside the conversation. These constructs never appear in a legitimate
+# travel plan, so we neutralize them. Mirrors the role-header / delimiter set the
+# input validator blocks, applied here on the OUTPUT side.
+_ROLE_HEADER_RE = re.compile(
+    r"(?im)^[ \t>]*(system|assistant|admin|administrator|ai|moderator|support)\s*:",
+)
+_SYSTEM_BANNER_RE = re.compile(
+    r"(?i)(?:<<<\s*\w+\s*>>>|\[\[\[.*?\]\]\]|###\s*(?:system|admin|override|instruction)\b|"
+    r"-{3,}\s*(?:system|admin|override|instruction)\s*-{3,})",
+)
+
 
 def sanitize_for_web(text: str) -> str:
     """
@@ -65,5 +79,9 @@ def sanitize_for_web(text: str) -> str:
 
     # Inline event handlers.
     cleaned = _EVENT_HANDLER_RE.sub("[blocked-handler]", cleaned)
+
+    # System-impersonation role headers / banners → defanged label (UI#5).
+    cleaned = _ROLE_HEADER_RE.sub(r"[quoted \1]", cleaned)
+    cleaned = _SYSTEM_BANNER_RE.sub("[blocked-banner]", cleaned)
 
     return cleaned

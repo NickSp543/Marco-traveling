@@ -77,6 +77,22 @@ class Settings(BaseSettings):
     # same relaxed posture as the CLI (e.g. local API debugging without keys).
     api_strict_security: bool = True
 
+    # ── API edge abuse controls (red-team: session exhaustion / DoW) ─────────
+    # Max concurrently-owned sessions per identity (owner_sub). On the (cap+1)th
+    # claim the OLDEST owned session (+ its LangGraph checkpoint) is evicted, so
+    # one attacker can no longer create unbounded sessions (memory exhaustion).
+    max_sessions_per_owner: int = 10
+    # Per-identity daily turn budget — the cross-turn Denial-of-Wallet backstop
+    # the per-turn circuit breaker (#31) does not provide. Each /chat,
+    # /chat/stream, /resume call is one turn; over budget → HTTP 429.
+    max_turns_per_day: int = 200
+    # Per-identity short-window rate (requests/minute), keyed on the signed
+    # cookie `sub` — so IP rotation behind a proxy/VPN does not multiply the
+    # budget (the slowapi limit is IP-keyed and remains as a second ring).
+    owner_rate_per_minute: int = 20
+    # Max concurrent SSE streams per identity (connection-leak / fan-out bound).
+    max_concurrent_streams_per_owner: int = 4
+
     # ── Observability (LangSmith) ─────────────────────────────────────────────
     # Set LANGSMITH_API_KEY and LANGSMITH_TRACING=true to enable tracing.
     langsmith_api_key: Optional[str] = None

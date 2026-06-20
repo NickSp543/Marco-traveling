@@ -4,7 +4,7 @@ Regex patterns and keyword sets for the hardcoded input validator.
 
 from src.config.city_registry import AIRPORT_BY_CITY, CITY_BY_AIRPORT
 
-SUPPORTED_CITIES = frozenset({"paris", "london", "tokyo", "new york", "berlin"})
+SUPPORTED_CITIES = frozenset({"paris", "london", "tokyo", "new york", "berlin", "tel aviv"})
 
 # ── Origin / departure handling ──────────────────────────────────────────────
 # A city that follows one of these markers is the user's ORIGIN (departure
@@ -35,7 +35,7 @@ KNOWN_UNSUPPORTED_CITIES = frozenset({
     "stockholm", "oslo", "copenhagen", "helsinki", "warsaw", "budapest",
     "kyoto", "osaka", "bali", "phuket", "cancun", "havana",
     "nairobi", "casablanca", "abu dhabi", "doha", "riyadh",
-    "tel aviv", "jerusalem", "beirut", "karachi", "lahore",
+    "jerusalem", "beirut", "karachi", "lahore",
     "lagos", "accra", "tunis", "algiers", "cape town",
 })
 
