@@ -615,7 +615,8 @@ def get_state(session_id: SessionIdPath, _owner: str = Depends(require_session_o
 @app.post("/session/{session_id}/debug-chat")
 @limiter.limit("10/minute")
 def debug_chat(request: Request, session_id: SessionIdPath, body: ChatRequest,
-               _owner: str = Depends(require_session_owner)):
+               _owner: str = Depends(require_session_owner),
+               _quota: str = Depends(enforce_owner_quota)):
     """Debug endpoint: send message, get detailed state info about cache/hitl flow.
 
     Vector 3: require_session_owner closes the IDOR — the caller can only inspect

@@ -216,6 +216,13 @@ class Settings(BaseSettings):
         if self.llm_provider == "gemini" and not self.google_api_key:
             missing.append("GOOGLE_API_KEY (required when LLM_PROVIDER=gemini)")
 
+        if self.session_cookie_secret == "dev-insecure-change-me":
+            missing.append(
+                "SESSION_COOKIE_SECRET (default is insecure — run: "
+                "python3 -c \"import secrets; print(secrets.token_hex(32))\" "
+                "and set the result in .env)"
+            )
+
         if missing:
             raise ConfigurationError(
                 "Missing required environment variables:\n"
