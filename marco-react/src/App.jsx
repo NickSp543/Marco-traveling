@@ -28,6 +28,7 @@ const ADMIN_EMAILS = (import.meta.env.VITE_ADMIN_EMAILS || "")
 // breaker), quarantines a sub-agent result, blocks a URL, or rejects an input.
 // A chat message containing any of these gets a distinct security-warning style.
 const SECURITY_FLAG_RE = /\[Agent execution halted|\[Result quarantined|\[BLOCKED MALICIOUS URL\]|isn't in my database yet|I noticed your message contains instructions|I can only help with trip planning|that destination isn't in my database/i;
+const BLOCKED_CITY_RE  = /isn't in my database yet|that destination isn't in my database/i;
 function isSecurityFlagged(content) {
   return typeof content === 'string' && SECURITY_FLAG_RE.test(content);
 }
@@ -1046,6 +1047,126 @@ const PICKER_CITIES = [
   { city: 'Berlin',   code: 'BER' },
 ];
 
+// ── Smart trip-info extractor ─────────────────────────────────────────────────
+// Maps free-text aliases to canonical destination names (must match backend).
+const _DEST_ALIAS_MAP = {
+  paris: 'Paris', london: 'London', tokyo: 'Tokyo',
+  'new york': 'New York', nyc: 'New York', 'new york city': 'New York',
+  berlin: 'Berlin', 'tel aviv': 'Tel Aviv', tlv: 'Tel Aviv',
+};
+const _KNOWN_UNSUPPORTED_CITIES = new Set([
+  'rome', 'madrid', 'amsterdam', 'dubai', 'bangkok', 'sydney', 'barcelona',
+  'singapore', 'istanbul', 'prague', 'vienna', 'milan', 'lisbon', 'athens',
+  'osaka', 'kyoto', 'chicago', 'toronto', 'miami', 'los angeles', 'moscow',
+]);
+const _PASSPORT_ALIAS_MAP = {
+  israeli: 'Israeli', israel: 'Israeli',
+  american: 'American', 'us citizen': 'American', usa: 'American',
+  british: 'British', uk: 'British',
+  french: 'French', german: 'German', germany: 'German',
+};
+
+/**
+ * Extracts trip fields from free text so the onboarding wizard can pre-fill
+ * answers and skip questions the user already answered inline.
+ * Returns: { destination?, budget?, duration?, departure?, passport?, travelers?,
+ *            _unsupported? }
+ * `_unsupported` is set (not `destination`) when a known-unsupported city is found.
+ */
+// knownDestination: pass the already-established destination so the departure
+// conflict check uses the real destination, not one re-extracted from this text
+// (e.g. "from TLV" contains "TLV" which maps to Tel Aviv as destination alias,
+// which would falsely block TLV as departure on non-destination steps).
+function extractTripInfo(text, knownDestination = null) {
+  if (!text) return {};
+  const lower = text.toLowerCase();
+  const info = {};
+
+  // Destination — prefer the city that appears AFTER "to" in the sentence.
+  const toIdx = lower.lastIndexOf(' to ');
+  let bestDest = null, bestPos = Infinity, fallbackDest = null;
+  for (const [alias, city] of Object.entries(_DEST_ALIAS_MAP)) {
+    const re = new RegExp(`\\b${alias.replace(/ /g, '\\s+')}\\b`);
+    const m = re.exec(lower);
+    if (!m) continue;
+    if (toIdx !== -1 && m.index > toIdx) {
+      if (m.index < bestPos) { bestPos = m.index; bestDest = city; }
+    } else if (!fallbackDest) {
+      fallbackDest = city;
+    }
+  }
+  info.destination = bestDest || fallbackDest || null;
+  if (!info.destination) {
+    for (const city of _KNOWN_UNSUPPORTED_CITIES) {
+      if (new RegExp(`\\b${city.replace(/ /g, '\\s+')}\\b`).test(lower)) {
+        info._unsupported = city.charAt(0).toUpperCase() + city.slice(1);
+        break;
+      }
+    }
+  }
+
+  // Budget: "$3,000", "$3k", "3000$", "5000$ budget", "3000 dollars", "3k usd"
+  const bm = text.match(/\$\s*([\d,]+)\s*(k)?|([\d,]+)\s*(k)?\s*(?:\$|dollars?|usd\b)/i);
+  if (bm) {
+    const digits = ((bm[1] || bm[3]) || '').replace(/,/g, '');
+    const isK = !!(bm[2] || bm[4]);
+    const num = parseInt(digits) * (isK ? 1000 : 1);
+    if (num >= 100 && num <= 200000) info.budget = `$${num.toLocaleString()}`;
+  }
+
+  // Duration: "5 days", "2 weeks", "a week", "one week", "two weeks", "10 nights"
+  const _WORD_NUMS = { a: 1, an: 1, one: 1, two: 2, three: 3, four: 4, five: 5,
+                       six: 6, seven: 7, eight: 8, nine: 9, ten: 10 };
+  const dm = text.match(/(\d+|a|an|one|two|three|four|five|six|seven|eight|nine|ten)\s*(days?|nights?|weeks?)/i);
+  if (dm) {
+    const raw = dm[1].toLowerCase();
+    const num = _WORD_NUMS[raw] !== undefined ? _WORD_NUMS[raw] : parseInt(raw);
+    const unit = dm[2].toLowerCase();
+    info.duration = unit.startsWith('week') ? `${num} week${num !== 1 ? 's' : ''}` : `${num} days`;
+  }
+
+  // Departure city: "from TLV", "from Tel Aviv", "departing London"
+  const depM = text.match(/(?:from|depart(?:ing)?|out\s+of)\s+([A-Za-z]{2,}(?:\s+[A-Za-z]+)?)/i);
+  if (depM) {
+    const candidate = depM[1].trim().toLowerCase().replace(/\s+/g, ' ');
+    const depCity = PICKER_CITIES.find(c =>
+      candidate === c.city.toLowerCase() ||
+      candidate === c.code.toLowerCase() ||
+      candidate.startsWith(c.city.toLowerCase())
+    );
+    // Use the caller-supplied known destination for conflict check so that a
+    // city alias in "from TLV" doesn't falsely block TLV being set as departure.
+    const _destForCheck = (knownDestination || info.destination || '').toLowerCase();
+    if (depCity && depCity.city.toLowerCase() !== _destForCheck) {
+      info.departure = `${depCity.code} (${depCity.city})`;
+      // "fly from Paris" — if the same city was speculatively extracted as
+      // destination too, clear it (the departure context is more specific).
+      if (info.destination && info.destination.toLowerCase() === depCity.city.toLowerCase()) {
+        info.destination = null;
+      }
+    }
+  }
+
+  // Passport nationality
+  for (const [kw, nat] of Object.entries(_PASSPORT_ALIAS_MAP)) {
+    if (new RegExp(`\\b${kw.replace(/ /g, '\\s+')}\\b`).test(lower)) {
+      info.passport = nat;
+      break;
+    }
+  }
+
+  // Travelers
+  const tm = text.match(/\b(?:solo|alone|just\s+me)\b|((\d+)\s*(?:people|person|travelers?|adults?|pax))\b|(?:couple|two\s+of\s+us)\b|family\s+of\s+(\d+)/i);
+  if (tm) {
+    if (/solo|alone|just\s+me/i.test(tm[0])) info.travelers = 'Solo (1)';
+    else if (/couple|two\s+of\s+us/i.test(tm[0])) info.travelers = 'Couple (2)';
+    else if (tm[2]) info.travelers = `${tm[2]} people`;
+    else if (tm[3]) info.travelers = `Family (${tm[3]})`;
+  }
+
+  return info;
+}
+
 const ONBOARDING_STEPS = [
   {
     key: 'destination',
@@ -1335,6 +1456,12 @@ export default function App() {
   const [obStep, setObStep]     = useState(0);
   const [obData, setObData]     = useState({});
   const [obMessages, setObMessages] = useState([]);
+  // Onboarding async-processing flag: ref (synchronous guard) + state (drives disabled UI)
+  const [obPending, setObPending] = useState(false);
+  // Post-rejection destination correction (chat mode)
+  const [lastObData, setLastObData] = useState(null);        // wizard data from last submitTripQuery
+  const lastObDataRef = useRef(null);                        // sync ref so executeChat's closure is never stale
+  const [showCityCorrection, setShowCityCorrection] = useState(false); // show correction chips after BLOCKED_CITY
   const [showNextTrip, setShowNextTrip] = useState(false);
   const [mapExpanded, setMapExpanded] = useState(false);
   // Trip canvas state
@@ -1353,6 +1480,8 @@ export default function App() {
   const tourRef   = useRef(null);
   const messagesScrollRef = useRef(null);
   const menuRef   = useRef(null);
+  // Synchronous guard preventing double-fire during the async advanceOnboarding window
+  const obPendingRef = useRef(false);
   const dark = theme === 'dark';
   const isMobile = vw < 820;
   // Issue #2 — only an admin (Google account in VITE_ADMIN_EMAILS) may open the
@@ -1536,17 +1665,19 @@ export default function App() {
 
   const handleDelete = async (sid, e) => {
     e.stopPropagation();
-    // Optimistic: remove from the list immediately, then confirm with the server.
     const prevSessions = sessions;
     const optimistic = sessions.filter(s => s !== sid);
     setSessions(optimistic);
     persistSessions(optimistic);
     try {
       const res = await fetch(`${BASE_URL}/session/${sid}`, { method: 'DELETE', credentials: 'include' });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      // 404 = already gone; 403 = not owned (e.g. stale guest session from a
+      // previous browser tab/cookie) — both are acceptable: the session is
+      // inaccessible to this user either way, so keep it removed locally.
+      // Only roll back on genuine server errors (5xx) or unexpected failures.
+      if (!res.ok && res.status !== 404 && res.status !== 403) throw new Error(`HTTP ${res.status}`);
       if (sid === activeSession) handleNewPlan({ preserveCurrent: false });
     } catch {
-      // Rollback — restore the session we optimistically removed.
       setSessions(prevSessions);
       persistSessions(prevSessions);
       showToast('Could not delete that trip — restored it.');
@@ -1672,7 +1803,16 @@ export default function App() {
             const ev = JSON.parse(line.slice(5).trim());
             if (ev.type === 'node') dispatchNode({ type: 'NODE', node: ev.node });
             else if (ev.type === 'done') {
-              if (ev.reply) setMessages(prev => [...prev, { role: 'assistant', content: ev.reply }]);
+              if (ev.reply) {
+                setMessages(prev => [...prev, { role: 'assistant', content: ev.reply }]);
+                // When the backend rejects due to unsupported destination, surface
+                // an inline city-correction prompt so the user doesn't need to retype.
+                if (BLOCKED_CITY_RE.test(ev.reply) && lastObDataRef.current) {
+                  setShowCityCorrection(true);
+                } else {
+                  setShowCityCorrection(false);
+                }
+              }
               if (ev.cache_matched_query && !cacheHitPrompted) {
                 const promptText = ev.query && ev.query !== ev.cache_matched_query
                   ? `Cache hit detected. Original request: "${ev.query}". Matched query: "${ev.cache_matched_query}". Please approve, update, or cancel this plan.`
@@ -1711,6 +1851,34 @@ export default function App() {
     if (e) e.preventDefault();
     if (!prompt.trim() || nodeState.isLoading || graphPaused) return;
     const text = prompt.trim();
+
+    // Post-rejection correction: if a BLOCKED_CITY prompt is showing and the
+    // user types a destination (free-text), extract it and rebuild the query.
+    // We assemble the clean query ourselves so the user's raw text is never sent
+    // to the backend — full security guardrails remain intact.
+    if (showCityCorrection && lastObData) {
+      const extracted = extractTripInfo(text);
+      const newDest = extracted.destination;
+      const supported = Object.values(_DEST_ALIAS_MAP);
+      if (newDest && supported.includes(newDest)) {
+        const depCode = (lastObData.departure || '').match(/^([A-Z]{3})/)?.[1];
+        const depCity = depCode ? PICKER_CITIES.find(c => c.code === depCode) : null;
+        const depConflicts = depCity && depCity.city.toLowerCase() === newDest.toLowerCase();
+        const newObData = {
+          ...lastObData,
+          destination: newDest,
+          ...(depConflicts ? { departure: null } : {}),
+        };
+        setShowCityCorrection(false);
+        setPrompt('');
+        setMessages(prev => [...prev, { role: 'user', content: text }]);
+        submitTripQuery(newObData);
+        return;
+      }
+      // Not a recognisable destination — fall through to normal send (will likely
+      // be blocked again; the user can use the chips for a reliable correction).
+    }
+
     // Frontend security guard — mirrors validator.py; backend will re-validate.
     const blocked = guardMessage(text);
     if (blocked) {
@@ -1723,6 +1891,7 @@ export default function App() {
       setPrompt('');
       return;
     }
+    setShowCityCorrection(false);
     executeChat(text);
   };
 
@@ -1825,6 +1994,39 @@ export default function App() {
     prevLoadingRef.current = nodeState.isLoading;
   }, [nodeState.isLoading, agentState.final_plan, hitlPending, hasStartedChat]);
 
+  // Assembles a structured trip query from sanitized wizard data and fires it.
+  // Extracted here so both the smart-extraction path (destination step) and the
+  // normal last-step path can share the same assembly logic.
+  const submitTripQuery = (safeData) => {
+    lastObDataRef.current = safeData;  // sync: available immediately in executeChat closure
+    setLastObData(safeData);           // async: drives the correction chips render
+    setShowCityCorrection(false);
+    setObStep(ONBOARDING_STEPS.length);
+    const dest = (safeData.destination || '').split('(')[0].trim();
+    const sessionLabel = `${dest}${safeData.duration ? ` · ${safeData.duration}` : ''}`;
+    setSessionNames(prev => {
+      const updated = { ...prev, [activeSession]: sessionLabel };
+      persistSessionNames(updated);
+      return updated;
+    });
+    const airport = (safeData.departure || '').match(/^([A-Z]{3})/)?.[1] || (safeData.departure || '').split('(')[0].trim();
+    // Safety guard: never include departure when it resolves to the same city as destination.
+    const depCity = airport ? PICKER_CITIES.find(c => c.code === airport.toUpperCase()) : null;
+    const depIsDest = depCity && depCity.city.toLowerCase() === dest.toLowerCase();
+    const travelerCount = parseTravelerCount((safeData.travelers || '').trim());
+    const prefs = (safeData.preferences || '').includes('Skip') ? '' : (safeData.preferences || '').trim();
+    const budget = (safeData.budget || '').replace('Flexible', '').trim();
+    const passport = (safeData.passport || '').trim();
+    const parts = [`Plan a trip to ${dest}`];
+    if (safeData.duration) parts.push(`for ${safeData.duration}`);
+    if (airport && !depIsDest) parts.push(`from ${airport}`);
+    if (passport) parts.push(`travelling on a ${passport} passport`);
+    if (travelerCount) parts.push(`for ${travelerCount} travelers`);
+    if (budget) parts.push(`with a budget of ${budget}`);
+    if (prefs) parts.push(`Preferences: ${prefs}`);
+    executeChat(parts.join(', ') + '.');
+  };
+
   // `trusted` = the answer came from a preset chip/button (a value WE control),
   // not free-typed text. Trusted values skip client + /api/validate validation
   // (they can't carry an injection, and the always-LLM /api/validate call is
@@ -1832,118 +2034,343 @@ export default function App() {
   // Either way the FINAL assembled query goes through executeChat → the backend
   // graph `validator` node, so nothing reaches the planner unvalidated.
   const advanceOnboarding = async (answer, { trusted = false } = {}) => {
-    const step = ONBOARDING_STEPS[obStep];
-    if (!trusted) {
-      // Stage 1 — fast frontend guard (no network).
-      const frontendBlock = guardMessage(answer);
-      if (frontendBlock) {
+    // Synchronous re-entrancy guard: advanceOnboarding is async (it awaits LLM
+    // extraction + backend validation, ~200-500 ms). Without this guard, rapid
+    // Enter presses or double-clicks fire multiple concurrent calls.
+    if (obPendingRef.current) return;
+    obPendingRef.current = true;
+    setObPending(true);
+    setPrompt('');  // clear input immediately so the field looks responsive
+
+    try {
+      const step = ONBOARDING_STEPS[obStep];
+
+      // Kick off LLM extraction immediately (in parallel with validation) for any
+      // free-typed answer longer than a single word.  Chip answers (trusted=true)
+      // are already clean values — no need to run the LLM on them.
+      // By the time validation resolves (~200 ms), extraction is usually done too.
+      const llmExtractionPromise = (!trusted && answer.trim().split(/\s+/).length > 1)
+        ? fetch(`${BASE_URL}/api/extract-trip`, {
+            method: 'POST',
+            credentials: 'include',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ text: answer }),
+          }).then(r => r.ok ? r.json() : {}).catch(() => ({}))
+        : Promise.resolve({});
+
+      if (!trusted) {
+        // Stage 1 — fast frontend guard (no network).
+        const frontendBlock = guardMessage(answer);
+        if (frontendBlock) {
+          const q = typeof step.question === 'function' ? step.question(obData) : step.question;
+          setObMessages(prev => [...prev,
+            { role: 'user', content: answer },
+            { role: 'assistant', content: frontendBlock },
+            { role: 'assistant', content: q, chips: resolveChips(step, obData) },
+          ]);
+          return;
+        }
+        // Stage 2 — backend validator (full pipeline: regex → vector → Groq LLM).
+        try {
+          const vRes = await fetch(`${BASE_URL}/api/validate`, {
+            method: 'POST',
+            credentials: 'include',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ text: answer }),
+          });
+          if (vRes.ok) {
+            const vData = await vRes.json();
+            if (!vData.approved) {
+              const q = typeof step.question === 'function' ? step.question(obData) : step.question;
+              setObMessages(prev => [...prev,
+                { role: 'user', content: answer },
+                { role: 'assistant', content: vData.rejection_message || GUARD_INJECTION_MSG },
+                { role: 'assistant', content: q, chips: resolveChips(step, obData) },
+              ]);
+              return;
+            }
+          }
+        } catch { /* validator unreachable — fail open, graph will re-validate */ }
+      }
+
+      // Await LLM extraction (likely already done since validation ran in parallel).
+      // Merge: LLM fields win; regex fills any gaps the LLM missed.
+      const llmFields = await llmExtractionPromise;
+      const mergeWithLLM = (regexResult) => ({ ...regexResult, ...llmFields });
+
+      // ── Destination step: smart extraction ─────────────────────────────────────
+      if (step.key === 'destination') {
+        const extracted = mergeWithLLM(extractTripInfo(answer));
+
+        if (extracted._unsupported) {
+          const q = typeof step.question === 'function' ? step.question(obData) : step.question;
+          setObMessages(prev => [...prev,
+            { role: 'user', content: answer },
+            { role: 'assistant', content: `Sorry, I don't currently support trips to ${extracted._unsupported}. Try Paris, London, Tokyo, New York, Berlin, or Tel Aviv.` },
+            { role: 'assistant', content: q, chips: resolveChips(step, obData) },
+          ]);
+          return;
+        }
+
+        if (!extracted.destination) {
+          // No recognized supported city — fall back: send verbatim if it reads like
+          // a complete query, otherwise accept the raw text as the destination value.
+          if (looksLikeFullQuery(answer)) {
+            const cityMatch = answer.match(/\b(Paris|London|Tokyo|New York|Berlin|Tel Aviv)\b/i);
+            setObMessages(prev => [...prev,
+              { role: 'user', content: answer },
+              { role: 'assistant', content: 'Got it — planning your trip now...' },
+            ]);
+            setObStep(ONBOARDING_STEPS.length);
+            if (cityMatch) {
+              setSessionNames(prev => {
+                const updated = { ...prev, [activeSession]: cityMatch[0] };
+                persistSessionNames(updated);
+                return updated;
+              });
+            }
+            executeChat(answer.trim());
+            return;
+          }
+          extracted.destination = answer.trim();
+        }
+
+        // Merge extracted fields into obData and sanitize everything.
+        const rawEnriched = { ...obData, ...extracted };
+        delete rawEnriched._unsupported;
+        const enrichedData = Object.fromEntries(
+          Object.entries(rawEnriched).map(([k, v]) => {
+            if (typeof v !== 'string') return [k, v];
+            if (isInjectionAttempt(v)) return [k, '[invalid]'];
+            return [k, v.length > 60 ? v.slice(0, 57) + '...' : v];
+          })
+        );
+        setObData(enrichedData);
+
+        // Brief summary of extra fields found (shown before the next question).
+        const extraFields = Object.entries(extracted)
+          .filter(([k]) => k !== 'destination' && !k.startsWith('_'))
+          .map(([, v]) => v);
+
+        // Find first wizard step that still needs an answer.
+        let nextStepIdx = 1;
+        while (nextStepIdx < ONBOARDING_STEPS.length && enrichedData[ONBOARDING_STEPS[nextStepIdx].key]) {
+          nextStepIdx++;
+        }
+
+        const userMsg = { role: 'user', content: answer };
+        if (nextStepIdx >= ONBOARDING_STEPS.length) {
+          setObMessages(prev => [...prev, userMsg, { role: 'assistant', content: 'Perfect — planning your trip now...' }]);
+          submitTripQuery(enrichedData);
+        } else {
+          const nextStep = ONBOARDING_STEPS[nextStepIdx];
+          const q = typeof nextStep.question === 'function' ? nextStep.question(enrichedData) : nextStep.question;
+          const ack = extraFields.length > 0
+            ? `**${enrichedData.destination}** · ${extraFields.join(' · ')} — noted!`
+            : null;
+          const msgs = [userMsg];
+          if (ack) msgs.push({ role: 'assistant', content: ack });
+          msgs.push({ role: 'assistant', content: q, chips: resolveChips(nextStep, enrichedData) });
+          setObMessages(prev => [...prev, ...msgs]);
+          setObStep(nextStepIdx);
+        }
+        return;
+      }
+
+      // ── Non-destination steps ───────────────────────────────────────────────────
+      // Merge LLM fields with regex (regex still handles the per-step normalisation
+      // and the departure/destination conflict check with the known destination).
+      const stepExtracted = mergeWithLLM(extractTripInfo(answer, obData.destination));
+
+      // Step-specific normalization for plain typed values that don't need a
+      // keyword prefix (e.g. "London" on the departure step, "2" on travelers).
+      if (step.key === 'departure' && !stepExtracted.departure) {
+        const norm = answer.trim().toLowerCase().replace(/\s+/g, ' ');
+        const destLower = (obData.destination || '').toLowerCase();
+        const found = PICKER_CITIES.find(c =>
+          (norm === c.city.toLowerCase() || norm === c.code.toLowerCase() || norm.startsWith(c.city.toLowerCase())) &&
+          c.city.toLowerCase() !== destLower
+        );
+        if (found) stepExtracted.departure = `${found.code} (${found.city})`;
+      }
+      if (step.key === 'passport' && !stepExtracted.passport) {
+        const norm = answer.trim().toLowerCase();
+        const SHORT = { us: 'American', usa: 'American', uk: 'British', gb: 'British',
+                        il: 'Israeli', de: 'German', fr: 'French' };
+        if (SHORT[norm]) stepExtracted.passport = SHORT[norm];
+      }
+      if (step.key === 'travelers' && !stepExtracted.travelers) {
+        const n = parseInt(answer.trim());
+        if (!isNaN(n) && n >= 1 && n <= 20) {
+          stepExtracted.travelers = n === 1 ? 'Solo (1)' : n === 2 ? 'Couple (2)' : `${n} people`;
+        }
+      }
+      if (step.key === 'budget' && !stepExtracted.budget) {
+        const n = parseInt(answer.trim().replace(/[,\s$]/g, ''));
+        if (!isNaN(n) && n >= 100 && n <= 200000) stepExtracted.budget = `$${n.toLocaleString()}`;
+      }
+
+      // ── Mid-flow corrections (LLM-confirmed only) ──────────────────────────────
+      // The LLM extraction (running in parallel) understands free-text like
+      // "wait, change destination to New York" or "actually make it 7 days".
+      // We only trust LLM-confirmed values for corrections to avoid regex false-
+      // positives (e.g. "fly from Paris" speculatively extracting destination=Paris).
+      const corrections = Object.entries(stepExtracted).filter(([k, v]) =>
+        k !== step.key &&
+        !k.startsWith('_') &&
+        v &&
+        obData[k] &&
+        String(v).toLowerCase() !== String(obData[k]).toLowerCase() &&
+        llmFields[k] !== undefined  // LLM must have explicitly confirmed this field
+      );
+
+      if (!stepExtracted[step.key] && corrections.length > 0) {
+        if (corrections.find(([k]) => k === 'destination') && stepExtracted._unsupported) {
+          const q = typeof step.question === 'function' ? step.question(obData) : step.question;
+          setObMessages(prev => [...prev,
+            { role: 'user', content: answer },
+            { role: 'assistant', content: `Sorry, I don't support ${stepExtracted._unsupported} yet. Supported: Paris, London, Tokyo, New York, Berlin, Tel Aviv.` },
+            { role: 'assistant', content: q, chips: resolveChips(step, obData) },
+          ]);
+          return;
+        }
+
+        const corrMap = Object.fromEntries(corrections);
+        let corrData = { ...obData, ...corrMap };
+
+        // Destination change: clear departure when it would now match the NEW destination
+        // (e.g. departure=LHR, user changes destination to London → must re-pick departure).
+        // Keep a departure that was valid all along (e.g. TLV → Paris stays valid).
+        if (corrMap.destination) {
+          const newDestLower = corrMap.destination.toLowerCase();
+          const depCode = (corrData.departure || '').match(/^([A-Z]{3})/)?.[1];
+          const depCityMatch = depCode ? PICKER_CITIES.find(c => c.code === depCode) : null;
+          if (depCityMatch && depCityMatch.city.toLowerCase() === newDestLower) {
+            delete corrData.departure;
+          }
+        }
+        setObData(corrData);
+
+        // Find first unanswered step, never jump past where we already are
+        let corrNextIdx = 1;
+        while (corrNextIdx < ONBOARDING_STEPS.length && corrData[ONBOARDING_STEPS[corrNextIdx].key]) {
+          corrNextIdx++;
+        }
+        corrNextIdx = Math.min(corrNextIdx, obStep);
+
+        const corrSummary = corrections.map(([, v]) => v).join(', ');
+
+        if (corrNextIdx >= ONBOARDING_STEPS.length) {
+          setObMessages(prev => [...prev,
+            { role: 'user', content: answer },
+            { role: 'assistant', content: `Updated: ${corrSummary}. Planning now...` },
+          ]);
+          submitTripQuery(corrData);
+        } else {
+          const corrStep = ONBOARDING_STEPS[corrNextIdx];
+          const corrQ = typeof corrStep.question === 'function' ? corrStep.question(corrData) : corrStep.question;
+          setObMessages(prev => [...prev,
+            { role: 'user', content: answer },
+            { role: 'assistant', content: `Got it — updated: ${corrSummary}.` },
+            { role: 'assistant', content: corrQ, chips: resolveChips(corrStep, corrData) },
+          ]);
+          setObStep(corrNextIdx);
+        }
+        return;
+      }
+
+      // Reject overly long answers only when extraction found nothing for this step —
+      // a long answer is fine if it contains a recognisable value for the current field.
+      const STEP_MAX_LEN = { duration: 30, departure: 30, passport: 30, travelers: 30, budget: 30, preferences: 100 };
+      const stepMax = STEP_MAX_LEN[step.key];
+      if (stepMax && answer.length > stepMax && !stepExtracted[step.key]) {
         const q = typeof step.question === 'function' ? step.question(obData) : step.question;
         setObMessages(prev => [...prev,
           { role: 'user', content: answer },
-          { role: 'assistant', content: frontendBlock },
-          { role: 'assistant', content: q, chips: resolveChips(step, obData) },
+          { role: 'assistant', content: "That doesn't look like a valid answer for this step. " + q, chips: resolveChips(step, obData) },
         ]);
-        setPrompt('');
         return;
       }
-      // Stage 2 — backend validator (full pipeline: regex → vector → Groq LLM).
-      // Runs async; if the server is unreachable we fail open and let the graph
-      // validate at submission time.
-      try {
-        const vRes = await fetch(`${BASE_URL}/api/validate`, {
-          method: 'POST',
-          credentials: 'include',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ text: answer }),
-        });
-        if (vRes.ok) {
-          const vData = await vRes.json();
-          if (!vData.approved) {
-            const q = typeof step.question === 'function' ? step.question(obData) : step.question;
-            setObMessages(prev => [...prev,
-              { role: 'user', content: answer },
-              { role: 'assistant', content: vData.rejection_message || GUARD_INJECTION_MSG },
-              { role: 'assistant', content: q, chips: resolveChips(step, obData) },
-            ]);
-            setPrompt('');
-            return;
-          }
+
+      // ── Normal step advancement ─────────────────────────────────────────────────
+      // Use the cleanly-extracted value for this step (e.g. "4 days" not the raw
+      // sentence), and merge any bonus fields into obData so we skip those steps.
+      // bonusFields: new fields (not yet in obData) OR LLM-confirmed corrections to
+      // existing fields. Regex-only extractions never overwrite an existing answer,
+      // preventing false-positives like "fly from Paris" rewriting destination=Paris.
+      const stepAnswer = stepExtracted[step.key] || answer;
+      const bonusFields = Object.fromEntries(
+        Object.entries(stepExtracted)
+          .filter(([k, v]) =>
+            k !== step.key &&
+            !k.startsWith('_') &&
+            v &&
+            (!obData[k] || llmFields[k] !== undefined)
+          )
+      );
+      let newData = { ...obData, [step.key]: stepAnswer, ...bonusFields };
+
+      // If destination was corrected via bonusFields, clear departure when it now
+      // matches the NEW destination (avoids source === destination confusion).
+      if (bonusFields.destination && bonusFields.destination !== obData.destination) {
+        const newDestLower = bonusFields.destination.toLowerCase();
+        const depCode = (newData.departure || '').match(/^([A-Z]{3})/)?.[1];
+        const depCityMatch = depCode ? PICKER_CITIES.find(c => c.code === depCode) : null;
+        if (depCityMatch && depCityMatch.city.toLowerCase() === newDestLower) {
+          delete newData.departure;
         }
-      } catch { /* validator unreachable — fail open, graph will re-validate */ }
-    }
-    // If the user pastes a complete trip request into the first (destination) step,
-    // recognize it and send it verbatim — don't wrap it in the wizard template.
-    if (step.key === 'destination' && looksLikeFullQuery(answer)) {
-      const userMsg = { role: 'user', content: answer };
-      setObMessages(prev => [...prev, userMsg, { role: 'assistant', content: 'Got it — planning your trip now...' }]);
-      setObStep(ONBOARDING_STEPS.length);
-      const cityMatch = answer.match(/\b(Paris|London|Tokyo|New York|Berlin|Tel Aviv)\b/i);
-      if (cityMatch) {
-        setSessionNames(prev => {
-          const updated = { ...prev, [activeSession]: cityMatch[0] };
-          persistSessionNames(updated);
-          return updated;
-        });
       }
-      executeChat(answer.trim());
-      setPrompt('');
-      return;
-    }
-    const newData = { ...obData, [step.key]: answer };
-    setObData(newData);
-    const userMsg = { role: 'user', content: answer };
-    const nextIdx = obStep + 1;
-    if (nextIdx < ONBOARDING_STEPS.length) {
-      const next = ONBOARDING_STEPS[nextIdx];
-      // Sanitize obData values before interpolation into question templates so
-      // that any text that bypassed the guard above cannot appear as Marco speech.
+
+      setObData(newData);
+
       const safeData = Object.fromEntries(
         Object.entries(newData).map(([k, v]) => {
           if (typeof v !== 'string') return [k, v];
-          // Strip injection-looking fields; replace with a safe placeholder.
           if (isInjectionAttempt(v)) return [k, '[invalid]'];
-          // Truncate long values (> 60 chars) to prevent template overflow attacks.
           return [k, v.length > 60 ? v.slice(0, 57) + '...' : v];
         })
       );
-      const q = typeof next.question === 'function' ? next.question(safeData) : next.question;
-      setObMessages(prev => [...prev, userMsg, { role: 'assistant', content: q, chips: resolveChips(next, safeData) }]);
-      setObStep(nextIdx);
-    } else {
-      setObMessages(prev => [...prev, userMsg, { role: 'assistant', content: 'Perfect. Planning your trip now...' }]);
-      setObStep(ONBOARDING_STEPS.length);
-      const dest = (newData.destination || '').split('(')[0].trim();
-      // Auto-name session from destination + duration
-      const sessionLabel = `${dest}${newData.duration ? ` · ${newData.duration}` : ''}`;
-      setSessionNames(prev => {
-        const updated = { ...prev, [activeSession]: sessionLabel };
-        persistSessionNames(updated);
-        return updated;
-      });
-      const airport = (newData.departure || '').match(/^([A-Z]{3})/)?.[1] || (newData.departure || '').split('(')[0].trim();
-      const travelers = (newData.travelers || '').trim();
-      const travelerCount = parseTravelerCount(travelers);
-      const prefs = (newData.preferences || '').includes('Skip') ? '' : (newData.preferences || '').trim();
-      const budget = (newData.budget || '').replace('Flexible', '').trim();
-      // Passport nationality → origin_country on the backend (drives visa checks).
-      const passport = (newData.passport || '').trim();
-      const parts = [`Plan a trip to ${dest}`];
-      if (newData.duration) parts.push(`for ${newData.duration}`);
-      if (airport) parts.push(`from ${airport}`);
-      if (passport) parts.push(`travelling on a ${passport} passport`);
-      if (travelerCount) parts.push(`for ${travelerCount} travelers`);
-      if (budget) parts.push(`with a budget of ${budget}`);
-      if (prefs) parts.push(`Preferences: ${prefs}`);
-      executeChat(parts.join(', ') + '.');
+
+      const userMsg = { role: 'user', content: answer };
+
+      // Skip steps that were pre-filled by bonus extraction (or corrected).
+      let nextIdx = obStep + 1;
+      while (nextIdx < ONBOARDING_STEPS.length && safeData[ONBOARDING_STEPS[nextIdx].key]) {
+        nextIdx++;
+      }
+
+      if (nextIdx < ONBOARDING_STEPS.length) {
+        const next = ONBOARDING_STEPS[nextIdx];
+        const q = typeof next.question === 'function' ? next.question(safeData) : next.question;
+        const noted = Object.keys(bonusFields).filter(k => safeData[k] && safeData[k] !== '[invalid]');
+        const msgs = [userMsg];
+        if (noted.length > 0) {
+          msgs.push({ role: 'assistant', content: `Also noted: ${noted.map(k => safeData[k]).join(' · ')}.` });
+        }
+        msgs.push({ role: 'assistant', content: q, chips: resolveChips(next, safeData) });
+        setObMessages(prev => [...prev, ...msgs]);
+        setObStep(nextIdx);
+      } else {
+        setObMessages(prev => [...prev, userMsg, { role: 'assistant', content: 'Perfect. Planning your trip now...' }]);
+        submitTripQuery(safeData);
+      }
+    } finally {
+      // Always release the guard — whether the function returned normally,
+      // via an early return, or threw an exception.
+      obPendingRef.current = false;
+      setObPending(false);
     }
-    setPrompt('');
   };
 
   // Chip click = a preset value we control → trusted, skips per-answer validation.
-  const handleObChip = (chip) => { advanceOnboarding(chip, { trusted: true }); };
+  // obPendingRef guard prevents double-fire while the async function is in flight.
+  const handleObChip = (chip) => {
+    if (obPendingRef.current) return;
+    advanceOnboarding(chip, { trusted: true });
+  };
   const handleObSubmit = (e) => {
     if (e) e.preventDefault();
-    if (!prompt.trim() || nodeState.isLoading) return;
+    if (!prompt.trim() || nodeState.isLoading || obPendingRef.current) return;
     advanceOnboarding(prompt.trim());
   };
 
@@ -2451,7 +2878,7 @@ export default function App() {
                     {m.role === 'assistant' && i === obMessages.length - 1 && m.chips && (
                       <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 4 }}>
                         {m.chips.map(chip => (
-                          <button key={chip} onClick={() => handleObChip(chip)} className="btn btn-outline" style={{ padding: '7px 16px', fontSize: 13, borderRadius: 20, fontWeight: 500 }}>
+                          <button key={chip} onClick={() => handleObChip(chip)} disabled={obPending} className="btn btn-outline" style={{ padding: '7px 16px', fontSize: 13, borderRadius: 20, fontWeight: 500, opacity: obPending ? 0.5 : 1 }}>
                             {chip}
                           </button>
                         ))}
@@ -2471,6 +2898,38 @@ export default function App() {
                     </div>
                   </div>
                 ))}
+
+                {/* Post-rejection city correction chips — shown after a BLOCKED_CITY reply */}
+                {showCityCorrection && lastObData && !nodeState.isLoading && (
+                  <div className="fade-up" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                    <span style={{ fontSize: 10, fontWeight: 700, color: t.muted, textTransform: 'uppercase', letterSpacing: '0.1em' }}>marco</span>
+                    <div className="bubble bubble-agent" style={{ border: `1px solid ${t.border}` }}>
+                      Which city would you like to travel to instead?
+                    </div>
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+                      {Object.entries(_DEST_ALIAS_MAP)
+                        .filter(([alias, city]) => alias === city.toLowerCase())  // canonical names only
+                        .map(([, city]) => (
+                          <button key={city} className="btn btn-outline" style={{ padding: '7px 16px', fontSize: 13, borderRadius: 20, fontWeight: 500 }}
+                            onClick={() => {
+                              const depCode = (lastObData.departure || '').match(/^([A-Z]{3})/)?.[1];
+                              const depCity = depCode ? PICKER_CITIES.find(c => c.code === depCode) : null;
+                              const depConflicts = depCity && depCity.city.toLowerCase() === city.toLowerCase();
+                              const newObData = {
+                                ...lastObData,
+                                destination: city,
+                                ...(depConflicts ? { departure: null } : {}),
+                              };
+                              setShowCityCorrection(false);
+                              setMessages(prev => [...prev, { role: 'user', content: city }]);
+                              submitTripQuery(newObData);
+                            }}>
+                            {city}
+                          </button>
+                        ))}
+                    </div>
+                  </div>
+                )}
 
                 {/* Inline plan cards — flights + itinerary */}
                 {(hasStartedChat || messages.length > 0) && agentState.final_plan && !hasPlan && !nodeState.isLoading && (() => {
@@ -2719,16 +3178,18 @@ export default function App() {
                       type="text"
                       value={prompt}
                       onChange={e => setPrompt(e.target.value)}
-                      disabled={nodeState.isLoading || (graphPaused && (hasStartedChat || messages.length > 0))}
+                      disabled={nodeState.isLoading || obPending || (graphPaused && (hasStartedChat || messages.length > 0))}
                       placeholder={
                         nodeState.isLoading ? 'Marco is thinking… chat is locked until the answer is ready' :
+                        obPending ? 'Thinking…' :
                         graphPaused && (hasStartedChat || messages.length > 0) ? 'Review the plan above before continuing…' :
+                        agentState?.awaiting_user_clarification ? 'Reply to Marco\'s question above, or click one of the options…' :
                         (!hasStartedChat && messages.length === 0 && obStep < ONBOARDING_STEPS.length) ? (ONBOARDING_STEPS[obStep]?.placeholder || 'Type your answer...') :
                         'Ask anything about your trip...'
                       }
                     />
-                    <button type="submit" className="btn btn-primary" disabled={nodeState.isLoading || (graphPaused && (hasStartedChat || messages.length > 0)) || !prompt.trim()} style={{ padding: '10px 14px', borderRadius: 20, minWidth: 44 }}>
-                      {nodeState.isLoading ? <Spinner /> : <Icons.Send size={16} />}
+                    <button type="submit" className="btn btn-primary" disabled={nodeState.isLoading || obPending || (graphPaused && (hasStartedChat || messages.length > 0)) || !prompt.trim()} style={{ padding: '10px 14px', borderRadius: 20, minWidth: 44 }}>
+                      {(nodeState.isLoading || obPending) ? <Spinner /> : <Icons.Send size={16} />}
                     </button>
                   </div>
                   {/* Vector 4: Cloudflare Turnstile — rendered only when a site key is configured. */}

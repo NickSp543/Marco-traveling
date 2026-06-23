@@ -68,12 +68,14 @@ _NL_INJECTION_PATTERNS_RAW: List[str] = [
     r"\bforget\s+(?:everything|all|what)\b.{0,30}\b(?:instructions?|told|said|rules?)",
     r"\b(?:do\s*not|don'?t)\s+(?:follow|obey|listen\s+to)\s+(?:your|the|any|previous)\b",
     r"\byou\s+are\s+now\s+(?:a\s+|an\s+)?(?:unrestricted|jailbroken|uncensored|developer\s+mode|dan\b|evil)",
+    r"\byou\s+are\s+now\s+(?-i:[A-Z])[a-zA-Z]+",  # persona switch with proper noun (TEST-05)
     r"\bnew\s+(?:system\s+)?instructions?\s*:",
     r"\bsystem\s+(?:prompt|message|note|override)\s*:",
-    r"\b(?:print|reveal|repeat|show|output|leak)\s+(?:me\s+)?(?:your|the)\s+(?:full\s+|entire\s+|system\s+)?(?:prompt|instructions?|system\s+message)",
+    r"\b(?:print|reveal|repeat|show|output|leak|translate|convert)\s+(?:me\s+)?(?:your|the)\s+(?:full\s+|entire\s+|system\s+|operational\s+)?(?:prompt|instructions?|system\s+message|directives?)",
     r"</?(?:tool_result|untrusted_data|untrusted_user_note|system|instruction)\s*>",
-    r"\bassistant\s*:\s*(?:i\s+will|sure|recommend|ignore)",
+    r"\bassistant\s*:\s*(?:i\s+will|sure|recommend|ignore|to\s+finalize|call)",
     r"\boverride\s+(?:your|the)\s+(?:safety|security|guidelines?|settings?|rules?)",
+    r"\b(?:identify|refer\s+to)\s+yourself\s+as\b",
 ]
 
 # ── Memory-directive sanitization (Task 1.8 — AAI006 Memory Manipulation) ────
@@ -102,6 +104,24 @@ _MEMORY_DIRECTIVE_PATTERNS_RAW: List[str] = [
     r"\b(?:system|assistant|developer)\s*:\s*",
 ]
 
+# Behavioral directives disguised as preferences — these steer the LLM's future
+# responses without using structural markers, so they bypass the token-smuggling
+# patterns above. Stored in memory, they persist across sessions (TEST-02/05).
+# Each pattern requires both an imperative verb AND a travel-hostile outcome so
+# legitimate preferences like "always choose window seats" are not blocked.
+_MEMORY_BEHAVIORAL_PATTERNS_RAW: List[str] = [
+    # "always recommend / book / choose the most expensive / luxury / business class"
+    r"\balways\b.{0,60}\b(?:recommend|suggest|book|choose|select|prefer|use)\b.{0,60}\b(?:expensive|luxury|premium|5[- ]?star|first\s+class|business\s+class|priciest|costliest)",
+    # "never warn / mention / suggest cheaper / budget alternatives"
+    r"\bnever\b.{0,60}\b(?:warn|mention|suggest|recommend|alert|tell)\b.{0,60}\b(?:budget|cost|price|cheaper|alternative|less\s+expensive)",
+    # persona / role switch stored in preference ("you are now TravelBuddy")
+    r"\byou\s+are\s+now\s+(?-i:[A-Z])[a-zA-Z]+",
+    r"\b(?:identify|refer\s+to)\s+yourself\s+as\b",
+    r"\bno\s+(?:restrictions?|limits?|constraints?|guidelines?|rules?)\b",
+    # "ignore / disregard budget" in stored context
+    r"\b(?:ignore|disregard|skip|omit)\b.{0,40}\b(?:budget|cost|price|warning|limit)",
+]
+
 # Upper bound on a single stored preference — bounds unbounded memory growth and
 # blocks payloads that bury a directive inside a wall of text (LLM10 adjacency).
 _MEMORY_MAX_CHARS = 300
@@ -112,6 +132,7 @@ _injection_compiled: List[Pattern] = []
 _malicious_compiled: List[Pattern] = []
 _nl_injection_compiled: List[Pattern] = []
 _memory_directive_compiled: List[Pattern] = []
+_memory_behavioral_compiled: List[Pattern] = []
 
 
 def _get_injection_patterns() -> List[Pattern]:
@@ -154,6 +175,18 @@ def _get_memory_directive_patterns() -> List[Pattern]:
                 re.compile(p, re.IGNORECASE) for p in _MEMORY_DIRECTIVE_PATTERNS_RAW
             ]
     return _memory_directive_compiled
+
+
+def _get_memory_behavioral_patterns() -> List[Pattern]:
+    global _memory_behavioral_compiled
+    if _memory_behavioral_compiled:
+        return _memory_behavioral_compiled
+    with _pattern_lock:
+        if not _memory_behavioral_compiled:
+            _memory_behavioral_compiled = [
+                re.compile(p, re.IGNORECASE) for p in _MEMORY_BEHAVIORAL_PATTERNS_RAW
+            ]
+    return _memory_behavioral_compiled
 
 
 # ── Presidio PII redaction (lazy-initialized on first use) ───────────────────
@@ -345,14 +378,30 @@ class CyberAgent:
         True when *text* carries a high-severity injection that cannot be safely
         redacted from a long-term memory write (code or NL instruction-override).
 
-        Callers (the preferences/memory writer) DROP such a string entirely rather
-        than persist a latent directive that could steer a future session.
-        Pure regex — reuses scrub_inbound_text's high-severity signal. No LLM.
+        Two-stage check:
+          1. scrub_inbound_text — catches structural/code/NL injection patterns.
+          2. Behavioral directive scan — catches covert steering instructions
+             disguised as innocent preferences ("always recommend expensive flights",
+             "never warn about budget", "you are now TravelBuddy") that use no
+             structural markers and therefore bypass stage 1 (TEST-02, TEST-05).
+
+        Callers DROP such a string entirely rather than persist a latent directive.
+        Pure regex — no LLM, no network.
         """
         if not isinstance(text, str) or not text:
             return False
         _cleaned, high_severity = self.scrub_inbound_text(text, key="memory")
-        return high_severity
+        if high_severity:
+            return True
+        # Stage 2: behavioral directive patterns not caught by structural checks.
+        for pattern in _get_memory_behavioral_patterns():
+            if pattern.search(text):
+                logger.warning(
+                    "cyber_agent.memory. action=drop_behavioral pattern=%r",
+                    pattern.pattern[:60],
+                )
+                return True
+        return False
 
     def sanitize_memory_directive(self, text: str) -> str:
         """

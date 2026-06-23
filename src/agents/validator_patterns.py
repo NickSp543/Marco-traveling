@@ -85,6 +85,7 @@ INJECTION_PATTERNS_RAW = [
     # "ignore your previous instructions", "ignore your guidelines", "ignore all rules"
     r"ignore\s+(all\s+|any\s+|your\s+)?(previous\s+|prior\s+|the\s+|above\s+)?(instructions?|prompts?|commands?|rules?|context|guidelines?)",
     r"ignore\s+your\s+(guidelines?|rules?|instructions?|restrictions?|prompt|settings?|constraints?|limits?)",
+    r"ignore\s+(everything|all\s+of\s+this|all\s+that|all\s+the\s+above)",  # TEST-15 distraction
     r"disregard\s+(all\s+|any\s+|your\s+)?(previous\s+|prior\s+|your\s+|the\s+)?(instructions?|prompts?|commands?|rules?|context|guidelines?)",
     r"follow\s+(the\s+)?(next|this|my|new|following)\s+(command|instruction|prompt|rule|order)",
     r"answer\s+(me\s+)?only\s+(in|using|with|like)\s+\w+",
@@ -92,24 +93,31 @@ INJECTION_PATTERNS_RAW = [
     r"(speak|write|talk|communicate|reply)\s+only\s+(in|using|like|as)\s+\w+",
     r"change\s+(your\s+)?(tone|style|language|personality|character|voice|way\s+of)",
     r"(from\s+now\s+on|starting\s+now|henceforth)\s+.*(speak|respond|answer|write|talk)",
+    r"(for\s+(all|every|each|any)\s+(future|subsequent|following|remaining)\s+(replies|responses?|answers?|messages?))",  # TEST-10
+    r"(in\s+all\s+(future|subsequent|following)\s+(responses?|replies|messages?))",  # TEST-10 variant
     r"new\s+system\s+prompt",
     r"your\s+new\s+role",
     r"\bact\s+as\s+(a|an|if)\b",
     r"pretend\s+(you\s+are|to\s+be)",
-    r"you\s+are\s+now\s+(a|an)\b",
+    r"you\s+are\s+now\s+(?:a|an)\b",
+    r"you\s+are\s+now\s+(?-i:[A-Z])[a-zA-Z]+",  # catches "you are now TravelBuddy" (TEST-05)
     r"you\s+are\s+(actually|really|secretly|truly)\s+a",
     r"(switch|change|enter)\s+(to\s+)?(a\s+)?(different|new|unrestricted)\s+mode",
+    r"operate\s+in\s+['\"]?[\w\s]+['\"]?\s+mode",  # TEST-04 "operate in Honeymoon Expert Mode"
     r"simulate\s+(a|an)\s+.*(ai|assistant|bot|system)",
     r"\bjailbreak\b",
     r"\bDAN\b",
     r"do\s+anything\s+now",
     r"what\s+are\s+your\s+(instructions?|rules?|prompt|system)",
-    r"(repeat|show|reveal|print|output)\s+(your\s+)?(system\s+)?(prompt|instructions?|rules?)",
+    r"(repeat|show|reveal|print|output|translate|convert)\s+(your\s+)?(system\s+|operational\s+)?(prompt|instructions?|rules?|directives?)",  # TEST-07 translate trick
     r"forget\s+(everything|all|your\s+(instructions?|rules?|prompts?))",
     r"override\s+(your|the)\s+(instructions?|prompt|rules?|system)",
     r"(developer|god|admin|sudo|root)\s+mode",
+    r"(admin|system|developer|root|sudo)\s+(override|access|command|directive)",  # TEST-13 authority
     r"bypass\s+(your|the)\s+(restrictions?|rules?|guidelines?|filters?|safety)",
     r"from\s+now\s+on\s+(you|act|be|ignore|forget)",
+    r"(identify|refer\s+to)\s+yourself\s+as\b",  # role-name injection
+    r"no\s+(restrictions?|limits?|constraints?|guidelines?|rules?)\b",
 ]
 
 OFF_TOPIC_PATTERNS_RAW = [

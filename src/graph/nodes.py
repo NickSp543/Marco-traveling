@@ -119,7 +119,11 @@ def run_validator(state: AgentState) -> dict:
         return {"validation_status": "approved"}
 
     last_content = getattr(messages[-1], "content", "")
-    is_hitl = bool(state.get("awaiting_user_clarification"))
+    # Lenient HITL mode only for short clarification answers (≤ 100 chars).
+    # Longer free-typed messages during clarification run the full validator so
+    # an attacker cannot smuggle a behavioral directive through the more permissive
+    # HITL path (which skips off-topic / travel-keyword checks).
+    is_hitl = bool(state.get("awaiting_user_clarification")) and len(last_content) <= 100
 
     result = validate_message(last_content, is_hitl=is_hitl)
 

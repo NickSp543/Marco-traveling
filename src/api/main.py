@@ -687,11 +687,17 @@ def get_sessions(user_sub: str = Depends(current_user)):
 def delete_session(session_id: SessionIdPath,
                    user_sub: str = Depends(require_session_owner)):
     try:
-        conn = _get_db_connection()
-        cursor = conn.cursor()
-        cursor.execute("DELETE FROM checkpoints WHERE thread_id = ?", (session_id,))
-        conn.commit()
-        conn.close()
+        # LangGraph checkpoints live in settings.checkpoints_db_path, NOT in the
+        # auth DB (data/checkpoints.db).  Using the wrong path caused a 500 on
+        # every delete because the 'checkpoints' table didn't exist there.
+        lg_conn = sqlite3.connect(str(settings.checkpoints_db_path))
+        try:
+            lg_cursor = lg_conn.cursor()
+            lg_cursor.execute("DELETE FROM checkpoints WHERE thread_id = ?", (session_id,))
+            lg_cursor.execute("DELETE FROM writes WHERE thread_id = ?", (session_id,))
+            lg_conn.commit()
+        finally:
+            lg_conn.close()
         delete_owned_session(session_id, user_sub)
         return {"status": "success", "message": f"Session {session_id} successfully purged."}
     except Exception as e:
@@ -700,15 +706,17 @@ def delete_session(session_id: SessionIdPath,
 # ── DELETE /sessions — wipes ONLY the caller's own sessions (Vector 3) ────────
 @app.delete("/sessions")
 def clear_all_sessions(user_sub: str = Depends(current_user)):
-    # Was a GLOBAL wipe of every user's checkpoints — now scoped to the caller.
     try:
         owned = list_owned_sessions(user_sub)
-        conn = _get_db_connection()
-        cursor = conn.cursor()
-        for sid in owned:
-            cursor.execute("DELETE FROM checkpoints WHERE thread_id = ?", (sid,))
-        conn.commit()
-        conn.close()
+        lg_conn = sqlite3.connect(str(settings.checkpoints_db_path))
+        try:
+            lg_cursor = lg_conn.cursor()
+            for sid in owned:
+                lg_cursor.execute("DELETE FROM checkpoints WHERE thread_id = ?", (sid,))
+                lg_cursor.execute("DELETE FROM writes WHERE thread_id = ?", (sid,))
+            lg_conn.commit()
+        finally:
+            lg_conn.close()
         for sid in owned:
             delete_owned_session(sid, user_sub)
         return {"status": "success", "message": f"Cleared {len(owned)} of your sessions."}
@@ -811,6 +819,71 @@ async def api_validate(request: Request, body: _ValidateRequest, _user: str = De
     except Exception:
         # Fail open on validator error — backend graph validator will still run.
         return {"approved": True, "rejection_message": None}
+
+# ── POST /api/extract-trip — LLM field extraction for onboarding wizard ───────
+class _ExtractRequest(_BaseModel):
+    text: str = ""
+
+_EXTRACT_SYSTEM = """\
+You are a structured travel-data extractor. Given a user message, extract every trip detail explicitly mentioned.
+Return ONLY a valid JSON object with these keys (use null for anything not mentioned):
+{
+  "destination": "<city name or null>",
+  "duration":    "<e.g. '5 days', '2 weeks', or null>",
+  "departure":   "<departure city or airport code, or null>",
+  "budget":      "<e.g. '$3,000' or null>",
+  "travelers":   "<e.g. 'Solo (1)', 'Couple (2)', '3 people', or null>",
+  "passport":    "<nationality, e.g. 'Israeli', 'American', or null>",
+  "preferences": "<any stated preferences or null>"
+}
+Rules:
+- Do NOT infer or guess — only extract what the user explicitly stated.
+- Normalise budget to "$X,XXX" format if a number is given.
+- Normalise duration to "N days" or "N weeks".
+- If the user mentions a number of people without a label, use "N people".
+- Return raw JSON with no markdown, no explanation.
+"""
+
+@app.post("/api/extract-trip")
+@limiter.limit("30/minute")
+async def api_extract_trip(request: Request, body: _ExtractRequest, _user: str = Depends(current_user)):
+    text = (body.text or "").strip()
+    if not text:
+        return {}
+    if len(text) > 500:
+        return {}
+    try:
+        from src.agents.validator import _get_groq_model
+        model = _get_groq_model()
+        if model is None:
+            return {}
+        # Use a slightly higher token budget for JSON output
+        from langchain_groq import ChatGroq
+        extractor = ChatGroq(
+            model="llama-3.1-8b-instant",
+            temperature=0,
+            max_tokens=300,
+            timeout=6,
+        )
+        from langchain_core.messages import SystemMessage, HumanMessage
+        resp = extractor.invoke([
+            SystemMessage(content=_EXTRACT_SYSTEM),
+            HumanMessage(content=text),
+        ])
+        import json as _json
+        raw = (resp.content or "").strip()
+        # Strip accidental markdown fences
+        if raw.startswith("```"):
+            raw = raw.split("```")[1]
+            if raw.startswith("json"):
+                raw = raw[4:]
+        parsed = _json.loads(raw)
+        # Keep only expected keys, drop nulls
+        allowed = {"destination","duration","departure","budget","travelers","passport","preferences"}
+        return {k: v for k, v in parsed.items() if k in allowed and v not in (None, "", "null")}
+    except Exception as e:
+        logger.warning("extract_trip. error=%s", e)
+        return {}
 
 # ── GET /api/scorecard — session security telemetry ──────────────────────────
 # Returns the live SecurityScorecard counters for the current process.
