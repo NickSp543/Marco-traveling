@@ -112,9 +112,10 @@ def _build_context_from_text(message_text: str, state: AgentState) -> TripContex
         else None
     )
 
-    duration_days = _extract_duration_days(text)
-    travel_start_date = _extract_travel_start_date(text)
-    travel_end_date = _compute_travel_end_date(travel_start_date, duration_days)
+    range_start, range_end, range_nights = _extract_date_range(text)
+    duration_days = _extract_duration_days(text) or range_nights
+    travel_start_date = range_start or _extract_travel_start_date(text)
+    travel_end_date = range_end or _compute_travel_end_date(travel_start_date, duration_days)
 
     origin_airport = _extract_origin_airport(message_text)
     # Prefer an explicitly stated origin/passport country; otherwise infer it from
@@ -544,6 +545,49 @@ def _city_pos_after(text: str, marker_pos: Optional[int], found: list) -> Option
         return None
     candidates = sorted((pos, city) for pos, city in found if pos >= marker_pos)
     return candidates[0][1] if candidates else None
+
+
+def _extract_date_range(
+    text: str,
+) -> "tuple[Optional[str], Optional[str], Optional[int]]":
+    """
+    Parses explicit date ranges like "Jun 15 – Jun 22" or "June 15 - June 22".
+
+    Returns (start_iso, end_iso, nights) or (None, None, None).
+    Handles both en-dash (–) and hyphen (-) separators.
+    """
+    today = date.today()
+    month_alt = "|".join(re.escape(k) for k in _MONTH_NAMES)
+    # Match: MonthName Day [–-]+ MonthName Day  (spaces optional around dash)
+    pattern = (
+        r"\b(" + month_alt + r")\s+(\d{1,2})(?:st|nd|rd|th)?"
+        r"\s*[–\-]+\s*"
+        r"(" + month_alt + r")\s+(\d{1,2})(?:st|nd|rd|th)?\b"
+    )
+    m = re.search(pattern, text, re.IGNORECASE)
+    if not m:
+        return None, None, None
+
+    start_mon = _MONTH_NAMES.get(m.group(1).lower())
+    start_day = int(m.group(2))
+    end_mon = _MONTH_NAMES.get(m.group(3).lower())
+    end_day = int(m.group(4))
+    if not start_mon or not end_mon:
+        return None, None, None
+
+    try:
+        start_d = date(today.year, start_mon, start_day)
+        if start_d < today:
+            start_d = date(today.year + 1, start_mon, start_day)
+        end_d = date(start_d.year, end_mon, end_day)
+        if end_d <= start_d:
+            end_d = date(start_d.year + 1, end_mon, end_day)
+        nights = (end_d - start_d).days
+        if nights <= 0 or nights > 30:
+            return start_d.isoformat(), None, None
+        return start_d.isoformat(), end_d.isoformat(), nights
+    except ValueError:
+        return None, None, None
 
 
 def _extract_duration_days(text: str) -> Optional[int]:

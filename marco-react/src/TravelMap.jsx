@@ -454,7 +454,7 @@ export default function TravelMap({
           line.bindPopup(
             `<div class="mp-inner">` +
             (leg.travelTime ? `<div class="mp-name">${sanitizeText(leg.travelTime)}</div>` : '') +
-            (leg.directionsUrl ? `<div class="mp-detail"><a href="${sanitizeText(leg.directionsUrl)}" target="_blank" rel="noopener noreferrer">Directions ↗</a></div>` : '') +
+            (leg.directionsUrl && /^https:\/\//i.test(leg.directionsUrl) ? `<div class="mp-detail"><a href="${sanitizeText(leg.directionsUrl)}" target="_blank" rel="noopener noreferrer">Directions ↗</a></div>` : '') +
             '</div>', { className: 'marco-popup' }
           );
         }

@@ -66,6 +66,102 @@ const Icons = {
   Thermo:   ({ size = 16 }) => <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M14 14.76V3.5a2.5 2.5 0 0 0-5 0v11.26a4.5 4.5 0 1 0 5 0z"/></svg>,
 };
 
+// ── Date-range helpers (Phase 4) ─────────────────────────────────────────────
+const MAX_NIGHTS = 30;
+const MONTH_NAMES = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+const WEEKDAY_NAMES = ['Su','Mo','Tu','We','Th','Fr','Sa'];
+
+function todayMidnight() {
+  const d = new Date(); d.setHours(0,0,0,0); return d.getTime();
+}
+function fmtDate(ms) {
+  const d = new Date(ms);
+  return `${MONTH_NAMES[d.getMonth()]} ${d.getDate()}`;
+}
+function fmtDateRange(s, e) {
+  if (!s || !e) return '';
+  const nights = Math.round((e - s) / 86400000);
+  return `${fmtDate(s)} – ${fmtDate(e)} · ${nights} night${nights !== 1 ? 's' : ''}`;
+}
+
+// Inline date-range calendar widget — used in onboarding and the edit-dates popover.
+// Fully controlled: caller owns draftStart, draftEnd, calY, calM.
+function DateRangeCalendar({ draftStart, draftEnd, calY, calM, onPickDay, onPrevMonth, onNextMonth, onConfirm, t, dark }) {
+  const today       = todayMidnight();
+  const todayDate   = new Date(today);
+  const todayY      = todayDate.getFullYear();
+  const todayM      = todayDate.getMonth();
+  const daysInMonth = new Date(calY, calM + 1, 0).getDate();
+  const startWD     = new Date(calY, calM, 1).getDay();
+  const canPrev     = (calY * 12 + calM) > (todayY * 12 + todayM);
+  const choosingEnd = !!draftStart && !draftEnd;
+
+  let readout = 'Pick your start date';
+  if (choosingEnd)                readout = `Pick return date · up to ${MAX_NIGHTS} nights`;
+  if (draftStart && draftEnd)     readout = fmtDateRange(draftStart, draftEnd);
+
+  return (
+    <div style={{ userSelect: 'none' }}>
+      {/* Month nav */}
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>
+        <button onClick={onPrevMonth} disabled={!canPrev} style={{ background: 'none', border: 'none', cursor: canPrev ? 'pointer' : 'not-allowed', color: canPrev ? t.text : t.muted, fontSize: 17, padding: '2px 7px', borderRadius: 6, opacity: canPrev ? 1 : 0.3, fontFamily: 'inherit' }}>‹</button>
+        <span style={{ fontWeight: 700, fontSize: 13, color: t.text }}>{MONTH_NAMES[calM]} {calY}</span>
+        <button onClick={onNextMonth} style={{ background: 'none', border: 'none', cursor: 'pointer', color: t.text, fontSize: 17, padding: '2px 7px', borderRadius: 6, fontFamily: 'inherit' }}>›</button>
+      </div>
+      {/* Weekday headers */}
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(7, 1fr)', gap: 1, marginBottom: 4 }}>
+        {WEEKDAY_NAMES.map(w => (
+          <span key={w} style={{ textAlign: 'center', fontSize: 10, color: t.muted, fontWeight: 600, padding: '2px 0' }}>{w}</span>
+        ))}
+      </div>
+      {/* Day grid */}
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(7, 1fr)', gap: 1 }}>
+        {Array.from({ length: startWD }, (_, i) => <div key={`e${i}`} />)}
+        {Array.from({ length: daysInMonth }, (_, i) => {
+          const dayMs    = new Date(calY, calM, i + 1).setHours(0, 0, 0, 0);
+          const isPast   = dayMs < today;
+          const isStart  = draftStart != null && dayMs === draftStart;
+          const isEnd    = draftEnd   != null && dayMs === draftEnd;
+          const inRange  = draftStart != null && draftEnd != null && dayMs > draftStart && dayMs < draftEnd;
+          const beyondMax = choosingEnd && draftStart != null && dayMs > draftStart + MAX_NIGHTS * 86400000;
+          const beforeSt  = choosingEnd && draftStart != null && dayMs <= draftStart;
+          const disabled  = isPast || beyondMax || beforeSt;
+          return (
+            <button
+              key={i}
+              onClick={() => !disabled && onPickDay(dayMs)}
+              style={{
+                aspectRatio: '1', border: 'none', borderRadius: 5, fontSize: 12, fontFamily: 'inherit',
+                fontWeight: (isStart || isEnd) ? 700 : 400,
+                cursor: disabled ? 'not-allowed' : 'pointer',
+                opacity: disabled ? 0.28 : 1,
+                background: (isStart || isEnd) ? t.accent : inRange ? `${t.accent}20` : 'transparent',
+                color: (isStart || isEnd) ? (dark ? '#111622' : '#fff') : t.text,
+                transition: 'background 0.1s',
+              }}
+            >
+              {i + 1}
+            </button>
+          );
+        })}
+      </div>
+      {/* Readout */}
+      <div style={{ marginTop: 9, fontSize: 11.5, color: t.muted, textAlign: 'center', fontWeight: 500, minHeight: 18 }}>{readout}</div>
+      {/* Confirm button (onboarding only; popover manages its own footer) */}
+      {onConfirm && (
+        <button
+          onClick={onConfirm}
+          disabled={!draftStart || !draftEnd}
+          className="btn btn-primary"
+          style={{ width: '100%', marginTop: 10, padding: '9px 0', borderRadius: 10, fontSize: 13, fontWeight: 700 }}
+        >
+          Confirm dates
+        </button>
+      )}
+    </div>
+  );
+}
+
 function renderMarkdown(text) {
   if (!text) return '';
   return text
@@ -1175,10 +1271,11 @@ const ONBOARDING_STEPS = [
     placeholder: 'Pick a city, or type a full request like "5-day trip to Berlin from TLV, $2000"...',
   },
   {
-    key: 'duration',
-    question: (d) => `${d.destination} sounds amazing! How many days?`,
-    chips: ['3 days', '5 days', '7 days', '10 days', '2 weeks'],
-    placeholder: 'e.g. 5 days, 2 weeks...',
+    key: 'dates',
+    question: (d) => `${d.destination} sounds amazing! When are you traveling?`,
+    cal: true,
+    chips: ["I'm flexible"],
+    placeholder: 'e.g. Jun 15 – Jun 22...',
   },
   {
     key: 'departure',
@@ -1458,6 +1555,14 @@ export default function App() {
   const [obMessages, setObMessages] = useState([]);
   // Onboarding async-processing flag: ref (synchronous guard) + state (drives disabled UI)
   const [obPending, setObPending] = useState(false);
+  // Date range state (Phase 4 — date picker replaces "how many days?")
+  const [startMs, setStartMs] = useState(null);         // committed trip start (timestamp)
+  const [endMs, setEndMs]     = useState(null);         // committed trip end
+  const [draftStart, setDraftStart] = useState(null);   // calendar working selection
+  const [draftEnd,   setDraftEnd]   = useState(null);
+  const [calY, setCalY] = useState(() => new Date().getFullYear());
+  const [calM, setCalM] = useState(() => new Date().getMonth());
+  const [datePopover, setDatePopover] = useState(false);
   // Post-rejection destination correction (chat mode)
   const [lastObData, setLastObData] = useState(null);        // wizard data from last submitTripQuery
   const lastObDataRef = useRef(null);                        // sync ref so executeChat's closure is never stale
@@ -1661,6 +1766,9 @@ export default function App() {
     setObStep(0); setObData({});
     setObMessages([{ role: 'assistant', content: ONBOARDING_STEPS[0].question, chips: resolveChips(ONBOARDING_STEPS[0]) }]);
     setShowNextTrip(false);
+    setStartMs(null); setEndMs(null); setDraftStart(null); setDraftEnd(null);
+    setCalY(new Date().getFullYear()); setCalM(new Date().getMonth());
+    setDatePopover(false);
   };
 
   const handleDelete = async (sid, e) => {
@@ -1978,6 +2086,9 @@ export default function App() {
       }]);
       setPrompt('');
       setShowNextTrip(false);
+      setStartMs(null); setEndMs(null); setDraftStart(null); setDraftEnd(null);
+      setCalY(new Date().getFullYear()); setCalM(new Date().getMonth());
+      setDatePopover(false);
     }, 0);
     return () => window.clearTimeout(id);
   }, [activeSession]);
@@ -2003,12 +2114,27 @@ export default function App() {
     setShowCityCorrection(false);
     setObStep(ONBOARDING_STEPS.length);
     const dest = (safeData.destination || '').split('(')[0].trim();
-    const sessionLabel = `${dest}${safeData.duration ? ` · ${safeData.duration}` : ''}`;
+
+    // Derive a short summary for the session label.
+    // dates field: "Jun 15 – Jun 22 · 7 nights" → extract "7 nights"; or legacy duration
+    const _datesVal = safeData.dates;
+    const _isFlexible = !_datesVal || _datesVal === "I'm flexible";
+    const _nightsSuffix = (() => {
+      if (_isFlexible) return safeData.duration || '';
+      const m = (_datesVal || '').match(/·\s*(.+)$/);
+      return m ? m[1].trim() : (_datesVal || '');
+    })();
+    const sessionLabel = `${dest}${_nightsSuffix ? ` · ${_nightsSuffix}` : ''}`;
     setSessionNames(prev => {
       const updated = { ...prev, [activeSession]: sessionLabel };
       persistSessionNames(updated);
       return updated;
     });
+
+    // Sync startMs/endMs from safeData if they were passed in (re-plan flow)
+    if (safeData.startMs) setStartMs(safeData.startMs);
+    if (safeData.endMs)   setEndMs(safeData.endMs);
+
     const airport = (safeData.departure || '').match(/^([A-Z]{3})/)?.[1] || (safeData.departure || '').split('(')[0].trim();
     // Safety guard: never include departure when it resolves to the same city as destination.
     const depCity = airport ? PICKER_CITIES.find(c => c.code === airport.toUpperCase()) : null;
@@ -2018,13 +2144,51 @@ export default function App() {
     const budget = (safeData.budget || '').replace('Flexible', '').trim();
     const passport = (safeData.passport || '').trim();
     const parts = [`Plan a trip to ${dest}`];
-    if (safeData.duration) parts.push(`for ${safeData.duration}`);
+
+    // Include date range or duration (whichever is available)
+    if (!_isFlexible && _datesVal) {
+      // "Jun 15 – Jun 22 · 7 nights" → tell backend the specific travel dates
+      const [rangePart] = _datesVal.split('·');
+      parts.push(`traveling ${rangePart.trim()}`);
+    } else if (safeData.duration) {
+      parts.push(`for ${safeData.duration}`);
+    }
+
     if (airport && !depIsDest) parts.push(`from ${airport}`);
     if (passport) parts.push(`travelling on a ${passport} passport`);
     if (travelerCount) parts.push(`for ${travelerCount} travelers`);
     if (budget) parts.push(`with a budget of ${budget}`);
     if (prefs) parts.push(`Preferences: ${prefs}`);
     executeChat(parts.join(', ') + '.');
+  };
+
+  // ── Calendar handlers (shared by onboarding inline cal + canvas date popover) ──
+  const handleCalPickDay = (dayMs) => {
+    if (!draftStart || (draftStart && draftEnd)) {
+      // Start a fresh selection
+      setDraftStart(dayMs);
+      setDraftEnd(null);
+    } else {
+      // Have start, setting end — clamp to MAX_NIGHTS
+      const maxEnd = draftStart + MAX_NIGHTS * 86400000;
+      setDraftEnd(Math.min(dayMs, maxEnd));
+    }
+  };
+  const handleCalPrevMonth = () => {
+    const now = new Date(); const ty = now.getFullYear(), tm = now.getMonth();
+    if (calY * 12 + calM <= ty * 12 + tm) return; // blocked at current month
+    if (calM === 0) { setCalM(11); setCalY(y => y - 1); } else { setCalM(m => m - 1); }
+  };
+  const handleCalNextMonth = () => {
+    if (calM === 11) { setCalM(0); setCalY(y => y + 1); } else { setCalM(m => m + 1); }
+  };
+  // Commit calendar selection → advance onboarding dates step
+  const handleObCalConfirm = () => {
+    if (!draftStart || !draftEnd) return;
+    const dateStr = fmtDateRange(draftStart, draftEnd);
+    setStartMs(draftStart);
+    setEndMs(draftEnd);
+    advanceOnboarding(dateStr, { trusted: true });
   };
 
   // `trusted` = the answer came from a preset chip/button (a value WE control),
@@ -2170,7 +2334,7 @@ export default function App() {
             : null;
           const msgs = [userMsg];
           if (ack) msgs.push({ role: 'assistant', content: ack });
-          msgs.push({ role: 'assistant', content: q, chips: resolveChips(nextStep, enrichedData) });
+          msgs.push({ role: 'assistant', content: q, chips: resolveChips(nextStep, enrichedData), ...(nextStep.cal && { cal: true }) });
           setObMessages(prev => [...prev, ...msgs]);
           setObStep(nextStepIdx);
         }
@@ -2203,6 +2367,17 @@ export default function App() {
         const n = parseInt(answer.trim());
         if (!isNaN(n) && n >= 1 && n <= 20) {
           stepExtracted.travelers = n === 1 ? 'Solo (1)' : n === 2 ? 'Couple (2)' : `${n} people`;
+        }
+      }
+      if (step.key === 'dates' && !stepExtracted.dates) {
+        // Accept the answer directly: either "I'm flexible" (chip) or a calendar-confirmed
+        // date string like "Jun 15 – Jun 22 · 7 nights". Raw typed text (e.g. "5 days") is
+        // accepted as-is so the backend LLM can parse it. Mid-wizard corrections (detected
+        // by the corrections block above) are NOT blocked here because extractTripInfo never
+        // returns a `dates` field, so stepExtracted.dates stays null — corrections can fire
+        // normally if the LLM detected a change to another field.
+        if (trusted || !/change|update|switch|make it|actually/i.test(answer)) {
+          stepExtracted.dates = answer.trim() || "I'm flexible";
         }
       }
       if (step.key === 'budget' && !stepExtracted.budget) {
@@ -2272,7 +2447,7 @@ export default function App() {
           setObMessages(prev => [...prev,
             { role: 'user', content: answer },
             { role: 'assistant', content: `Got it — updated: ${corrSummary}.` },
-            { role: 'assistant', content: corrQ, chips: resolveChips(corrStep, corrData) },
+            { role: 'assistant', content: corrQ, chips: resolveChips(corrStep, corrData), ...(corrStep.cal && { cal: true }) },
           ]);
           setObStep(corrNextIdx);
         }
@@ -2281,13 +2456,13 @@ export default function App() {
 
       // Reject overly long answers only when extraction found nothing for this step —
       // a long answer is fine if it contains a recognisable value for the current field.
-      const STEP_MAX_LEN = { duration: 30, departure: 30, passport: 30, travelers: 30, budget: 30, preferences: 100 };
+      const STEP_MAX_LEN = { dates: 120, departure: 30, passport: 30, travelers: 30, budget: 30, preferences: 100 };
       const stepMax = STEP_MAX_LEN[step.key];
       if (stepMax && answer.length > stepMax && !stepExtracted[step.key]) {
         const q = typeof step.question === 'function' ? step.question(obData) : step.question;
         setObMessages(prev => [...prev,
           { role: 'user', content: answer },
-          { role: 'assistant', content: "That doesn't look like a valid answer for this step. " + q, chips: resolveChips(step, obData) },
+          { role: 'assistant', content: "That doesn't look like a valid answer for this step. " + q, chips: resolveChips(step, obData), ...(step.cal && { cal: true }) },
         ]);
         return;
       }
@@ -2347,7 +2522,7 @@ export default function App() {
         if (noted.length > 0) {
           msgs.push({ role: 'assistant', content: `Also noted: ${noted.map(k => safeData[k]).join(' · ')}.` });
         }
-        msgs.push({ role: 'assistant', content: q, chips: resolveChips(next, safeData) });
+        msgs.push({ role: 'assistant', content: q, chips: resolveChips(next, safeData), ...(next.cal && { cal: true }) });
         setObMessages(prev => [...prev, ...msgs]);
         setObStep(nextIdx);
       } else {
@@ -2875,8 +3050,22 @@ export default function App() {
                           {m.content}
                         </div>
                     }
+                    {/* Inline date-range calendar for the "dates" onboarding step */}
+                    {m.role === 'assistant' && i === obMessages.length - 1 && m.cal && !obPending && (
+                      <div className="fade-up" style={{ marginTop: 8, padding: '14px 16px', background: dark ? 'rgba(20,26,38,0.92)' : 'rgba(255,255,255,0.96)', border: `1px solid ${t.border}`, borderRadius: 14, maxWidth: 310 }}>
+                        <DateRangeCalendar
+                          draftStart={draftStart} draftEnd={draftEnd}
+                          calY={calY} calM={calM}
+                          onPickDay={handleCalPickDay}
+                          onPrevMonth={handleCalPrevMonth}
+                          onNextMonth={handleCalNextMonth}
+                          onConfirm={handleObCalConfirm}
+                          t={t} dark={dark}
+                        />
+                      </div>
+                    )}
                     {m.role === 'assistant' && i === obMessages.length - 1 && m.chips && (
-                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 4 }}>
+                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 8 }}>
                         {m.chips.map(chip => (
                           <button key={chip} onClick={() => handleObChip(chip)} disabled={obPending} className="btn btn-outline" style={{ padding: '7px 16px', fontSize: 13, borderRadius: 20, fontWeight: 500, opacity: obPending ? 0.5 : 1 }}>
                             {chip}
@@ -3027,6 +3216,7 @@ export default function App() {
                           itinerary={itinerary}
                           t={t}
                           dark={dark}
+                          startMs={startMs}
                         />
                       )}
                       {itinerary.length === 0 && (hotels.length > 0 || activities.length > 0) && (
@@ -3301,9 +3491,34 @@ export default function App() {
                     </div>
                     <div style={{ display: 'flex', gap: 16, flexShrink: 0, paddingBottom: 4 }}>
                       {(() => {
-                        const travelDates = agentState?.trip_context?.travel_dates || agentState?.trip_context?.travel_date_range || agentState?.trip_context?.dates;
+                        const travelDates = (startMs && endMs)
+                          ? fmtDateRange(startMs, endMs)
+                          : (agentState?.trip_context?.travel_dates || agentState?.trip_context?.travel_date_range || agentState?.trip_context?.dates);
                         const daysLabel = travelDates || (budget.nights > 0 ? `${budget.nights} nights` : budget.days > 0 ? `${budget.days} days` : null);
-                        return daysLabel ? <div style={{ textAlign: 'right' }}><div style={{ fontSize: 10, fontWeight: 700, color: t.muted, letterSpacing: '0.1em', textTransform: 'uppercase' }}>Dates</div><div style={{ fontSize: 14, fontWeight: 700, color: t.text, whiteSpace: 'nowrap' }}>{daysLabel}</div></div> : null;
+                        if (!daysLabel) return null;
+                        return (
+                          <div style={{ textAlign: 'right' }}>
+                            <div style={{ fontSize: 10, fontWeight: 700, color: t.muted, letterSpacing: '0.1em', textTransform: 'uppercase', marginBottom: 3 }}>Dates</div>
+                            <button
+                              onClick={() => {
+                                setDraftStart(startMs || null);
+                                setDraftEnd(endMs || null);
+                                const base = startMs ? new Date(startMs) : new Date();
+                                const now = new Date();
+                                // Don't open calendar on a past month — clamp to today
+                                const calBase = base < now ? now : base;
+                                setCalY(calBase.getFullYear()); setCalM(calBase.getMonth());
+                                setDatePopover(true);
+                              }}
+                              title="Change dates — replans your trip"
+                              style={{ background: 'none', border: `1px solid ${t.border}`, borderRadius: 8, padding: '3px 9px', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: 5, color: t.text, fontFamily: 'inherit', fontSize: 13, fontWeight: 700, whiteSpace: 'nowrap', transition: 'all 0.15s' }}
+                              onMouseEnter={e => { e.currentTarget.style.borderColor = t.accent; e.currentTarget.style.background = t.accentGlow; }}
+                              onMouseLeave={e => { e.currentTarget.style.borderColor = t.border; e.currentTarget.style.background = 'none'; }}
+                            >
+                              <Icons.Calendar size={11} /> {daysLabel} ▾
+                            </button>
+                          </div>
+                        );
                       })()}
                       {(() => {
                         const selH = plan.hotels[selectedHotelIdx];
@@ -3502,6 +3717,7 @@ export default function App() {
                         <DayItinerary
                           itinerary={itinerary}
                           t={t} dark={dark}
+                          startMs={startMs}
                           activeDay={activeDay}
                           onDayChange={day => { setActiveDay(day); setSelectedStop(null); }}
                           hoverStop={hoverStop} selectedStop={selectedStop}
@@ -4021,6 +4237,72 @@ export default function App() {
               </div>
             );
           })()}
+
+          {/* ── Date-change popover ── */}
+          {datePopover && (
+            <div
+              style={{ position: 'fixed', inset: 0, zIndex: 200 }}
+              onClick={() => setDatePopover(false)}
+            >
+              <div
+                style={{
+                  position: 'fixed', top: 116, right: 24, zIndex: 201,
+                  background: dark ? 'rgba(18,24,36,0.97)' : '#fff',
+                  border: `1px solid ${t.borderHi}`, borderRadius: 18,
+                  boxShadow: `0 20px 60px ${dark ? 'rgba(0,0,0,0.6)' : 'rgba(0,0,0,0.14)'}`,
+                  padding: '18px 20px', minWidth: 290, maxWidth: 334,
+                }}
+                onClick={e => e.stopPropagation()}
+              >
+                {/* Popover header */}
+                <div style={{ marginBottom: 12 }}>
+                  <div style={{ fontSize: 14, fontWeight: 700, color: t.text, marginBottom: 3 }}>Change trip dates</div>
+                  <div style={{ fontSize: 11.5, color: t.muted, lineHeight: 1.5 }}>
+                    Marco will replan flights, stay &amp; the day-by-day to match.
+                  </div>
+                </div>
+                <DateRangeCalendar
+                  draftStart={draftStart} draftEnd={draftEnd}
+                  calY={calY} calM={calM}
+                  onPickDay={handleCalPickDay}
+                  onPrevMonth={handleCalPrevMonth}
+                  onNextMonth={handleCalNextMonth}
+                  t={t} dark={dark}
+                />
+                {/* Footer */}
+                <div style={{ marginTop: 12 }}>
+                  {draftStart && draftEnd && !(draftStart === startMs && draftEnd === endMs) ? (
+                    <button
+                      className="btn btn-primary"
+                      style={{ width: '100%', padding: '10px 0', borderRadius: 10, fontSize: 13, fontWeight: 700 }}
+                      onClick={() => {
+                        const dateStr = fmtDateRange(draftStart, draftEnd);
+                        setStartMs(draftStart);
+                        setEndMs(draftEnd);
+                        setDatePopover(false);
+                        const newObData = { ...(lastObData || {}), dates: dateStr, startMs: draftStart, endMs: draftEnd };
+                        setMessages(prev => [...prev, {
+                          role: 'assistant',
+                          content: `Updating your itinerary for ${fmtDate(draftStart)} – ${fmtDate(draftEnd)}…`,
+                        }]);
+                        submitTripQuery(newObData);
+                      }}
+                    >
+                      Update plan
+                    </button>
+                  ) : (
+                    <button
+                      className="btn btn-outline"
+                      style={{ width: '100%', padding: '10px 0', borderRadius: 10, fontSize: 13 }}
+                      onClick={() => setDatePopover(false)}
+                    >
+                      Done
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
 
           {/* ── Map Expanded Modal (global, fixed) ── */}
           {mapExpanded && (() => {
