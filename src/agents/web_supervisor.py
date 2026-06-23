@@ -387,6 +387,35 @@ class WebSupervisor:
             else:
                 inspected[key] = cleaned
 
+        # ── Step 6a: Payload-splitting detection (#6 / academic §3.1.6) ──────
+        # An attacker can fragment one override instruction across several fields
+        # so each piece alone passes the per-key scan above, yet the pieces
+        # reassemble into an injection when the planner concatenates them. We
+        # re-run the SAME high-severity scan on the JOINED surviving free-text.
+        # If the join trips but no single key did, it is a reassembled split
+        # payload → quarantine the free-form web keys that could carry it.
+        _survivors = [
+            v for v in inspected.values()
+            if isinstance(v, str) and v
+            and v not in (_INBOUND_BLOCK_NOTICE, _SEMANTIC_BLOCK_NOTICE)
+        ]
+        if len(_survivors) >= 2:
+            _joined = "\n".join(_survivors)
+            _, _joined_high = self._cyber.scrub_inbound_text(_joined, key="_joined")
+            if _joined_high:
+                logger.warning(
+                    "WebSupervisor: payload-splitting detected across fields. action=quarantine_freeform"
+                )
+                from src.services.security_scorecard import scorecard
+                scorecard.record_payload_split_blocked()
+                from src.services.security_events_buffer import push as _push_ev
+                _push_ev(type="quarantine", key="_joined",
+                         detail="Split prompt-injection reassembled across fields — free-form research dropped",
+                         owasp="LLM01")
+                for _k in _FREE_FORM_WEB_KEYS:
+                    if isinstance(inspected.get(_k), str) and inspected.get(_k):
+                        inspected[_k] = _INBOUND_BLOCK_NOTICE
+
         # ── Step 6b (optional): semantic scan of free-form web research ──────
         # Catches paraphrased instruction-override injection that the regex sets
         # miss. Off by default (settings.inbound_semantic_scan); only the

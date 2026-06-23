@@ -93,6 +93,20 @@ async def _apply_api_secure_posture():
     from src.utils.logger import get_logger as _get_logger
     _log = _get_logger("startup")
     if settings.api_strict_security:
+        # Fail-CLOSED on a weak cookie-signing secret (#19 / T9 Identity Spoofing).
+        # The internet-facing server signs the auth cookie with this secret; if it
+        # is still the published dev default, anyone can forge a `sub` and bypass
+        # the IDOR/ownership controls. Refuse to start the hardened server rather
+        # than silently accept forgeable identities. The CLI is unaffected (it has
+        # no cookie surface; validate_startup already flags this for run.py).
+        if settings.session_cookie_secret == "dev-insecure-change-me":
+            raise RuntimeError(
+                "Refusing to start API in strict posture with the default "
+                "SESSION_COOKIE_SECRET — auth cookies would be forgeable (T9 / "
+                "IDOR). Generate one with: python -c \"import secrets; "
+                "print(secrets.token_hex(32))\" and set SESSION_COOKIE_SECRET in "
+                ".env, or set API_STRICT_SECURITY=false for local debugging only."
+            )
         settings.security_strict_mode = True
         settings.inbound_semantic_scan = True
         _log.info(

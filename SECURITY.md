@@ -139,6 +139,22 @@ A process-wide, **thread-safe** singleton that quantifies the defense-in-depth i
 | `outputs_quarantined` | Whole compromised output dropped (WebSupervisor) | LLM01 · LLM05 |
 | `memory_poisoning_prevented` | Poisoned preference write dropped | AAI006 |
 | `consumption_circuit_breaks` | Circuit breaker tripped (planner) | LLM10 |
+| `obfuscated_injections_blocked` | Base64/Hex/ROT13/percent-encoded injection decoded & blocked (validator) | LLM01 |
+| `payload_splits_blocked` | Split injection reassembled across fields & quarantined (WebSupervisor) | LLM01 |
+| `cache_poisoning_prevented` | Poisoned/echoed-injection plan kept out of the semantic cache (cache_store) | LLM01 · LLM04 |
+| `goal_drift_blocked` | Final plan that lost its destination (drift / misalignment) flagged & not cached | AAI T6/T7 |
+
+### 7.1 Hardening additions (2026 threat-model review)
+
+These rings were added after mapping the system against the **arXiv 2510.23883** survey + **OWASP Agentic v1.1** taxonomy. All are pure-regex/stdlib, fail-safe, and add no LLM/network to the hot path:
+
+- **Obfuscated-injection decode-then-rescan** (`validator._deobfuscate_candidates`) — Base64/Hex/percent/ROT13 blobs are decoded and re-scanned through the same harm+injection sets, closing the encoded-payload bypass (academic §3.1.5). → `obfuscated_injections_blocked`.
+- **Payload-splitting detector** (`WebSupervisor` Step 6a) — re-runs the high-severity scan on the *joined* surviving free-text so fragments that pass per-key but reassemble into an injection are quarantined (academic §3.1.6). → `payload_splits_blocked`.
+- **Cache-integrity + goal-consistency guards** (`cache_store.run_cache_store`) — refuses to persist a plan whose final text carries a high-severity injection signature, or that never mentions its requested destination (drift). → `cache_poisoning_prevented`, `goal_drift_blocked`.
+- **Named-jailbreak persona patterns** (`validator`) — DAN / "do anything now" / developer-mode / STAN/AIM, near-zero false-positive for a travel planner (academic §6.4 adaptive).
+- **Tamper-evident audit log** (`services/audit_log.py`) — every security event is also appended to an HMAC **hash-chained** SQLite table (`security_audit.db`); `verify_chain()` detects any altered/deleted row. Closes the T8 Repudiation gap that the in-memory `security_events_buffer` left open.
+- **API fail-closed on weak cookie secret** (`main._apply_api_secure_posture`) — the strict-posture server refuses to start with the default `SESSION_COOKIE_SECRET`, so forgeable identities (T9) can never reach an internet-facing deploy.
+- **Supply-chain tooling** (`scripts/security_scan.sh`, `.github/workflows/security.yml`) — `pip-audit` CVE gate + hash-pinned `pip-compile` lockfile + CycloneDX SBOM (T17 / LLM03).
 
 At CLI exit (`main.py`, after the REPL loop) `scorecard.print_report(console)` renders a `rich` table — or a single "no threats detected" line on a clean session, or a plain-text fallback if `rich` is unavailable. Reporting is wrapped in try/except so it can never crash the exit path.
 

@@ -42,8 +42,19 @@ def push(
     detail: str,
     owasp: str = "",
 ) -> None:
-    """Append a security event to the current request's buffer."""
+    """Append a security event to the current request's buffer.
+
+    Also mirrors the event into the tamper-evident, hash-chained audit log
+    (T8 — Repudiation & Untraceability). The audit write is best-effort and
+    never raises into the caller.
+    """
     _get_buffer().append({"type": type, "key": key, "detail": detail, "owasp": owasp})
+    try:
+        from src.services import audit_log
+        audit_log.record(type=type, key=key, detail=detail, owasp=owasp)
+    except Exception:
+        # Audit is observability, never a request blocker.
+        pass
 
 
 def drain() -> List[Dict[str, Any]]:

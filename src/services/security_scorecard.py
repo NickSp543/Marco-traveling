@@ -54,6 +54,18 @@ _COUNTER_META = {
     "consumption_circuit_breaks": (
         "Consumption circuit-breaker trips", "LLM10"
     ),
+    "obfuscated_injections_blocked": (
+        "Obfuscated (encoded) injections blocked", "LLM01"
+    ),
+    "payload_splits_blocked": (
+        "Payload-splitting injections blocked", "LLM01"
+    ),
+    "cache_poisoning_prevented": (
+        "Poisoned plans kept out of cache", "LLM01 · LLM04"
+    ),
+    "goal_drift_blocked": (
+        "Goal-drift / misaligned plans flagged", "AAI T6/T7"
+    ),
 }
 
 
@@ -93,6 +105,18 @@ class SecurityScorecard:
 
     def record_consumption_circuit_break(self, n: int = 1) -> None:
         self._bump("consumption_circuit_breaks", n)
+
+    def record_obfuscated_injection_blocked(self, n: int = 1) -> None:
+        self._bump("obfuscated_injections_blocked", n)
+
+    def record_payload_split_blocked(self, n: int = 1) -> None:
+        self._bump("payload_splits_blocked", n)
+
+    def record_cache_poisoning_prevented(self, n: int = 1) -> None:
+        self._bump("cache_poisoning_prevented", n)
+
+    def record_goal_drift_blocked(self, n: int = 1) -> None:
+        self._bump("goal_drift_blocked", n)
 
     # ── Read API ──────────────────────────────────────────────────────────────
     def snapshot(self) -> Dict[str, int]:

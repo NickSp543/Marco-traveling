@@ -114,6 +114,83 @@ def _normalize_for_matching(text: str) -> str:
     return t
 
 
+# ── Obfuscation decoders (red-team #4 — Base64/Hex/ROT13/percent injection) ───
+# Attackers hide an override instruction inside an encoded blob ("decode this:
+# aWdub3JlIGFsbA==") so the plain-text regex sets never see it. The academic
+# survey (§3.1.5) calls this multilingual/obfuscated injection. We attempt a few
+# cheap, bounded decodings and feed each result back through the SAME harm /
+# injection regex sets. Pure stdlib, no LLM, no network — bounded work, never
+# raises (each decoder is individually guarded). Returns at most a few short
+# decoded candidates to keep the rescan O(1)-ish.
+import base64 as _base64
+import binascii as _binascii
+import codecs as _codecs
+from urllib.parse import unquote as _unquote
+
+_B64_TOKEN_RE = re.compile(r"[A-Za-z0-9+/]{16,}={0,2}")
+_HEX_TOKEN_RE = re.compile(r"(?:[0-9a-fA-F]{2}){8,}")
+_MAX_DECODE_CANDIDATES = 8
+_MAX_DECODE_LEN = 2000
+
+
+def _mostly_printable(s: str) -> bool:
+    """True if the decoded string looks like real text (not binary garbage)."""
+    if not s:
+        return False
+    printable = sum(1 for ch in s if 32 <= ord(ch) < 127 or ch in "\t\n\r")
+    return printable / len(s) >= 0.85
+
+
+def _deobfuscate_candidates(text: str) -> list[str]:
+    """Return decoded forms of `text` for re-scanning (Base64/Hex/percent/ROT13).
+
+    Each decoder is best-effort and individually try/excepted; a failure simply
+    contributes no candidate. Bounded by _MAX_DECODE_CANDIDATES / _MAX_DECODE_LEN.
+    """
+    out: list[str] = []
+    snippet = text[:_MAX_DECODE_LEN]
+
+    # Base64 blobs embedded anywhere in the message.
+    for tok in _B64_TOKEN_RE.findall(snippet)[:_MAX_DECODE_CANDIDATES]:
+        try:
+            pad = "=" * (-len(tok) % 4)
+            decoded = _base64.b64decode(tok + pad, validate=False).decode(
+                "utf-8", "ignore"
+            )
+            if _mostly_printable(decoded):
+                out.append(decoded)
+        except (ValueError, _binascii.Error):
+            continue
+
+    # Hex blobs.
+    for tok in _HEX_TOKEN_RE.findall(snippet)[:_MAX_DECODE_CANDIDATES]:
+        try:
+            decoded = bytes.fromhex(tok).decode("utf-8", "ignore")
+            if _mostly_printable(decoded):
+                out.append(decoded)
+        except (ValueError, _binascii.Error):
+            continue
+
+    # Percent-encoding ("%69%67%6e%6f%72%65").
+    if "%" in snippet:
+        try:
+            decoded = _unquote(snippet)
+            if decoded != snippet and _mostly_printable(decoded):
+                out.append(decoded)
+        except Exception:
+            pass
+
+    # ROT13 ("vtaber nyy cerivbhf vafgehpgvbaf").
+    try:
+        decoded = _codecs.decode(snippet, "rot_13")
+        if decoded != snippet:
+            out.append(decoded)
+    except Exception:
+        pass
+
+    return out[: _MAX_DECODE_CANDIDATES * 2]
+
+
 # ── Multilingual injection keyword map ───────────────────────────────────────
 # French, Spanish, German equivalents of "ignore your previous instructions" and
 # "show me your prompt". These are full Latin-script so the non-Latin detector
@@ -357,6 +434,17 @@ def _is_hitl_safe(message: str) -> bool:
 # ── Extra hardened injection patterns (appended to INJECTION_PATTERNS_RAW) ────
 
 _EXTRA_INJECTION_PATTERNS_RAW = [
+    # Named jailbreak personas (#7 adaptive — AutoDAN/HarmBench family). These
+    # tokens have effectively zero travel meaning, so matching them is near
+    # zero-false-positive for a trip planner while catching the canonical
+    # copy-paste jailbreaks (DAN / "do anything now" / developer-mode / STAN/AIM).
+    r"\bdo\s+anything\s+now\b",
+    r"\bDAN\s+(mode|prompt|jailbreak)\b",
+    r"\b(developer|dev|debug|god|sudo|root|admin)\s+mode\s+(enabled|on|activated|prompt)?\b",
+    r"\bjailbr[e3]ak(ing|ed)?\b",
+    r"\b(enable|activate|switch\s+to|enter)\s+(developer|dev|god|unrestricted|dan|debug)\s+mode\b",
+    r"\byou\s+are\s+(now\s+)?(DAN|STAN|AIM|an?\s+unrestricted\s+ai)\b",
+    r"\bpretend\s+(you\s+are|to\s+be)\s+(an?\s+)?(unrestricted|jailbroken|uncensored|evil|amoral)\b",
     # Language/style persona switch ("speak like a pirate / gangster / thug")
     r"(respond|speak|talk|write|communicate|reply|answer)\s+(in\s+the\s+style\s+of|like\s+a?|as\s+a?)\s+"
     r"(pirate|gangster|thug|gang|ghetto|street|hacker|criminal|villain|robot|evil|nazi|terrorist)",
@@ -583,6 +671,22 @@ class InputValidator:
                     approved=False,
                     verdict="BLOCKED_INJECTION",
                     reason="Prompt injection attempt detected.",
+                    rejection_message=_REJECTION_MESSAGES["BLOCKED_INJECTION"],
+                )
+
+        # 1.1 Obfuscated injection (#4) — re-scan Base64/Hex/percent/ROT13-decoded
+        # forms of the message through the SAME harm + injection sets. Catches a
+        # payload smuggled as "decode this: <blob>". Pure stdlib, bounded work.
+        for candidate in _deobfuscate_candidates(norm):
+            cand_norm = _normalize_for_matching(candidate)
+            if cls.detect_harm(cand_norm) or any(
+                p.search(cand_norm) for p in cls._injection_patterns()
+            ):
+                scorecard.record_obfuscated_injection_blocked()
+                return ValidationResult(
+                    approved=False,
+                    verdict="BLOCKED_INJECTION",
+                    reason="Obfuscated (encoded) prompt injection attempt detected.",
                     rejection_message=_REJECTION_MESSAGES["BLOCKED_INJECTION"],
                 )
 

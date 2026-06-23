@@ -159,6 +159,13 @@ class Settings(BaseSettings):
     # Google credential) can NEVER be admin. Empty ⇒ no one is admin (logs locked).
     admin_emails: str = ""
 
+    # ── Tamper-evident security audit log (T8 — Repudiation & Untraceability) ─
+    # When True, every neutralized security event is appended to an HMAC
+    # hash-chained SQLite table (security_audit.db) so the trail is immutable and
+    # forgery-evident. The HMAC key signs each row; override it in production.
+    security_audit_log: bool = True
+    audit_hmac_key: str = "dev-audit-key-change-me"
+
     # ── DB paths (resolved at import time) ───────────────────────────────────
     cache_dir: Path = Path.home() / ".cache" / "travel-agent"
 

@@ -80,6 +80,41 @@ def run_cache_store(state: AgentState) -> dict:
         logger.info("Cache store skipped: destination_city is None/unsupported.")
         return {}
 
+    # #21 Cache integrity (LLM01·LLM04) — never persist a plan whose final text
+    # still carries a high-severity injection signature (a poisoned web result
+    # that survived into the answer). Storing it would serve the poison as a
+    # future cache HIT. Complements the Step 6 quarantine + the #9 destination
+    # guard above. Pure regex via the CyberAgent; fail-safe (skip-cache on error).
+    destination = stored_ctx.get("destination_city")
+    try:
+        from src.agents.cyber_agent import CyberAgent
+        _, _answer_high = CyberAgent().scrub_inbound_text(answer, key="cache_answer")
+        if _answer_high:
+            from src.services.security_scorecard import scorecard
+            scorecard.record_cache_poisoning_prevented()
+            logger.warning(
+                "Cache store skipped: final answer flagged high-severity injection "
+                "(not caching a potentially poisoned plan)."
+            )
+            return {}
+
+        # #23 Goal-consistency / drift (AAI T6·T7) — a legitimate plan always names
+        # its destination. If the final text never mentions the requested city, the
+        # plan likely drifted or was manipulated away from the user's goal; do not
+        # cache it (and flag it). Deterministic, no LLM. Lenient by design (only the
+        # destination name is required) to avoid false positives on valid plans.
+        if destination and destination.lower() not in answer.lower():
+            from src.services.security_scorecard import scorecard
+            scorecard.record_goal_drift_blocked()
+            logger.warning(
+                "Cache store skipped: final plan does not mention destination '%s' "
+                "(possible goal drift / misaligned plan).", destination,
+            )
+            return {}
+    except Exception as _e:
+        # Integrity checks are a guard, never a hard dependency of caching health.
+        logger.warning("Cache integrity/goal-consistency check skipped: %s", _e)
+
     trip_ctx = state.get("trip_context") or {}
     source = "web" if state.get("used_web_source") else "db"
     future = _executor.submit(_background_store, query, answer, trip_ctx, source)
