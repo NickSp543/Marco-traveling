@@ -26,8 +26,11 @@ function makeStopId(dayNum, idx) {
   return `d${String(dayNum)}_i${idx}`;
 }
 
+const _CAL_MONTHS = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+
 export default function DayItinerary({
   itinerary = [], t, dark,
+  startMs,
   activeDay: activeDayProp,
   onDayChange,
   onHoverStop, onSelectStop,
@@ -57,13 +60,17 @@ export default function DayItinerary({
       <div style={{ display: 'flex', gap: 6, overflowX: 'auto', padding: '0 0 12px', flexShrink: 0, scrollbarWidth: 'none' }}>
         {days.map(d => {
           const active = String(d.day) === String(activeDay);
+          const tabDate = startMs ? new Date(startMs + (d.day - 1) * 86400000) : null;
+          const tabLabel = tabDate
+            ? `Day ${d.day} · ${_CAL_MONTHS[tabDate.getMonth()]} ${tabDate.getDate()}`
+            : `Day ${d.day}`;
           return (
             <button
               key={d.day}
               onClick={() => onDayChange?.(d.day)}
               style={{
                 padding: '6px 16px', borderRadius: 999, cursor: 'pointer',
-                fontFamily: 'inherit', flexShrink: 0,
+                fontFamily: 'inherit', flexShrink: 0, whiteSpace: 'nowrap',
                 fontSize: 12.5, fontWeight: active ? 700 : 500,
                 color: active ? '#fff' : t.muted,
                 background: active ? t.accent : 'transparent',
@@ -71,7 +78,7 @@ export default function DayItinerary({
                 transition: 'all 0.15s',
               }}
             >
-              Day {d.day}
+              {tabLabel}
             </button>
           );
         })}

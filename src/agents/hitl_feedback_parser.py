@@ -6,6 +6,7 @@ function readable.  Called only when force_replan=True and hitl_feedback is set.
 """
 
 import re
+from datetime import date, timedelta
 from typing import Optional
 
 from src.config.city_registry import (
@@ -41,6 +42,7 @@ def apply_hitl_feedback(
 
     context = _apply_origin_override(context, hitl_feedback, fb_lower)
     context = _apply_destination_override(context, fb_lower)
+    context = _apply_date_range_override(context, fb_lower)
     context = _apply_duration_override(context, fb_lower)
     context = _apply_budget_override(context, fb_lower)
     return context
@@ -120,6 +122,60 @@ def _apply_destination_override(context: TripContext, fb_lower: str) -> TripCont
                     destination_country=dest_country,
                 )
     return context
+
+
+_HITL_MONTH_NAMES = {
+    "january": 1, "february": 2, "march": 3, "april": 4,
+    "may": 5, "june": 6, "july": 7, "august": 8,
+    "september": 9, "october": 10, "november": 11, "december": 12,
+    "jan": 1, "feb": 2, "mar": 3, "apr": 4,
+    "jun": 6, "jul": 7, "aug": 8,
+    "sep": 9, "oct": 10, "nov": 11, "dec": 12,
+}
+
+
+def _apply_date_range_override(context: TripContext, fb_lower: str) -> TripContext:
+    """
+    Handles feedback like "change dates to Jun 20 – Jul 3" or "travel Jun 5 - Jun 12".
+    Updates travel_start_date, travel_end_date, and duration_days.
+    """
+    today = date.today()
+    month_alt = "|".join(re.escape(k) for k in _HITL_MONTH_NAMES)
+    pattern = (
+        r"\b(" + month_alt + r")\s+(\d{1,2})(?:st|nd|rd|th)?"
+        r"\s*[–\-]+\s*"
+        r"(" + month_alt + r")\s+(\d{1,2})(?:st|nd|rd|th)?\b"
+    )
+    m = re.search(pattern, fb_lower, re.IGNORECASE)
+    if not m:
+        return context
+
+    start_mon = _HITL_MONTH_NAMES.get(m.group(1).lower())
+    start_day = int(m.group(2))
+    end_mon   = _HITL_MONTH_NAMES.get(m.group(3).lower())
+    end_day   = int(m.group(4))
+    if not start_mon or not end_mon:
+        return context
+
+    try:
+        start_d = date(today.year, start_mon, start_day)
+        if start_d < today:
+            start_d = date(today.year + 1, start_mon, start_day)
+        end_d = date(start_d.year, end_mon, end_day)
+        if end_d <= start_d:
+            end_d = date(start_d.year + 1, end_mon, end_day)
+        nights = (end_d - start_d).days
+        if nights <= 0 or nights > 30:
+            return context
+        logger.info("HITL edit: date range override -> %s – %s (%d nights)", start_d, end_d, nights)
+        return _validated_copy(
+            context,
+            travel_start_date=start_d.isoformat(),
+            travel_end_date=end_d.isoformat(),
+            duration_days=nights,
+        )
+    except ValueError:
+        return context
 
 
 def _apply_duration_override(context: TripContext, fb_lower: str) -> TripContext:
