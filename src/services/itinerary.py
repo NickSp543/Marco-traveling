@@ -15,6 +15,7 @@ Reuses the same real signals as the rest of Epic 2:
 from __future__ import annotations
 
 import json
+from collections import deque
 from typing import Any, Dict, List, Optional, Tuple
 
 from src.utils.logger import get_logger
@@ -149,12 +150,27 @@ def build_itinerary(
     transit = _transit_lookup(connections)
     city = getattr(context, "destination_city", None) or "the city"
 
-    act_q = list(activities)
-    # Only keep events that name a geocodable VENUE ("... at <Venue>"). A bare
-    # festival name like "Sanno Matsuri Festival" can't be pinned on the map, so
-    # scheduling it would create a clickable row that goes nowhere. Venue-less
-    # events still appear in the plan's Live Events section, just not the timeline.
-    evt_q = [e for e in events if _event_place(e) != e]
+    # Keep only events that name a geocodable VENUE ("... at <Venue>") so every
+    # scheduled event maps; bare festival names are skipped (they still show in
+    # the plan's Live Events section, just not on the timeline).
+    venued_events = [e for e in events if _event_place(e) != e]
+
+    # Hybrid scheduling: one merged "outings" queue interleaves activities with a
+    # venued event roughly every 3rd slot — so live events surface at varied times
+    # across afternoons/evenings and days, mixed in with attractions, rather than
+    # a rigid one-event-at-21:00 rule. Starts with activities so mornings aren't
+    # concerts.
+    def _interleave(acts, evts, gap=3):
+        merged, ai, ei = [], 0, 0
+        while ai < len(acts) or ei < len(evts):
+            for _ in range(gap):
+                if ai < len(acts):
+                    merged.append(("activity", acts[ai])); ai += 1
+            if ei < len(evts):
+                merged.append(("event", evts[ei])); ei += 1
+        return merged
+
+    outings = deque(_interleave(activities, venued_events))
     _meal_idx = {"i": 0}
 
     def _meal(time_str: str, label: str) -> dict:
@@ -171,37 +187,32 @@ def build_itinerary(
         return {"time": time_str, "type": "activity", "title": name,
                 "place": name, "detail": "", "transit": transit.get(name.lower(), "")}
 
+    def _outing(time_str: str, *, guaranteed: bool):
+        """Next item from the merged activity+event queue (hybrid). When the queue
+        is empty: a 'free' explore item for guaranteed slots, else nothing."""
+        if outings:
+            kind, name = outings.popleft()
+            if kind == "event":
+                return {"time": time_str, "type": "event", "title": name,
+                        "place": _event_place(name), "detail": "Local event", "transit": ""}
+            return _activity_item(time_str, name)
+        if guaranteed:
+            return {"time": time_str, "type": "free",
+                    "title": f"Explore {city} at your own pace",
+                    "place": "", "detail": "Wander a neighbourhood, browse local markets and cafés", "transit": ""}
+        return None
+
     def _explore_slot(time_str: str) -> dict:
-        """Guaranteed-filled slot: real activity → event → explore fallback."""
-        if act_q:
-            return _activity_item(time_str, act_q.pop(0))
-        if evt_q:
-            name = evt_q.pop(0)
-            return {"time": time_str, "type": "event", "title": name,
-                    "place": _event_place(name), "detail": "Local event", "transit": ""}
-        return {"time": time_str, "type": "free",
-                "title": f"Explore {city} at your own pace",
-                "place": "", "detail": "Wander a neighbourhood, browse local markets and cafés", "transit": ""}
+        """Guaranteed slot — always returns something (activity/event or explore)."""
+        return _outing(time_str, guaranteed=True)
 
     def _real_slot(time_str: str):
-        """Extra slot — only filled when a REAL activity remains (no filler)."""
-        if act_q:
-            return _activity_item(time_str, act_q.pop(0))
-        return None
+        """Extra slot — an activity/event if one remains, else nothing."""
+        return _outing(time_str, guaranteed=False)
 
     def _evening_slot(time_str: str):
-        """
-        Evening extra — prefer ANOTHER activity (reliably mappable + more to do),
-        and only fall back to a venued event when activities are exhausted. Keeps
-        itineraries activity-driven rather than event-driven.
-        """
-        if act_q:
-            return _activity_item(time_str, act_q.pop(0))
-        if evt_q:
-            name = evt_q.pop(0)
-            return {"time": time_str, "type": "event", "title": name,
-                    "place": _event_place(name), "detail": "Local event", "transit": ""}
-        return None
+        """Evening extra — pulls from the same merged queue (event or activity)."""
+        return _outing(time_str, guaranteed=False)
 
     days: List[dict] = []
 

@@ -1577,6 +1577,8 @@ export default function App() {
   const [activeDay, setActiveDay]     = useState(1);
   const [hoverStop, setHoverStop]     = useState(null);
   const [selectedStop, setSelectedStop] = useState(null);
+  const [mappedStops, setMappedStops] = useState([]);   // stopIds the map actually pinned
+  const handleMappedStops = useCallback((ids) => setMappedStops(ids), []);
   const [vw, setVw] = useState(() => window.innerWidth);
   const [mobileView, setMobileView] = useState('chat'); // 'chat' | 'trip'
 
@@ -3607,6 +3609,7 @@ export default function App() {
                       selectedStop={selectedStop}
                       onHoverStop={setHoverStop}
                       onSelectStop={setSelectedStop}
+                      onMappedStops={handleMappedStops}
                       tourControlRef={tourRef}
                       onPlayingChange={setTourPlaying}
                     />
@@ -3726,6 +3729,7 @@ export default function App() {
                           hoverStop={hoverStop} selectedStop={selectedStop}
                           onHoverStop={setHoverStop}
                           onSelectStop={id => { setSelectedStop(prev => prev === id ? null : id); }}
+                          mappedStops={mappedStops}
                           playing={tourPlaying}
                           onPlayTour={() => tourPlaying ? tourRef.current?.stop?.() : tourRef.current?.start?.()}
                         />

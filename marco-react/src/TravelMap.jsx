@@ -194,6 +194,7 @@ export default function TravelMap({
   transitLegs = [],
   tourControlRef = null,
   onPlayingChange = null,
+  onMappedStops = null,
 }) {
   const containerRef  = useRef(null);
   const mapRef        = useRef(null);
@@ -633,6 +634,12 @@ export default function TravelMap({
     fitToVisible(L, visible, isDayP, true);
     userPannedRef.current = false;
   }, [fitToVisible]);
+
+  // Report which stops actually got a pin, so the timeline can disable clicks on
+  // rows that couldn't be geocoded (no dead clicks).
+  useEffect(() => {
+    if (onMappedStops) onMappedStops(stops.map(s => s.stopId));
+  }, [stops, onMappedStops]);
 
   // ── Selected-stop info card (brief "what is it" description) ───────────────
   useEffect(() => {

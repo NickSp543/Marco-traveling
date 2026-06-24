@@ -243,12 +243,20 @@ def _select_restaurants_and_events(task_results: Dict[str, str]) -> Tuple[List[s
     except (json.JSONDecodeError, TypeError):
         pass
 
+    def _clean_event(name: str) -> str:
+        # Drop ticket/price tails so the title is just the event (+ venue):
+        # "Classical Symphony at Sainte-Chapelle | Tickets from €45" → "...Sainte-Chapelle".
+        n = str(name or "").split("|", 1)[0]
+        n = re.sub(r"\s*[-–—]\s*tickets?\b.*$", "", n, flags=re.IGNORECASE)
+        n = re.sub(r"\s*tickets?\s+from\b.*$", "", n, flags=re.IGNORECASE)
+        return n.strip()
+
     events: List[str] = []
-    # Structured DB events.
+    # Structured events (live SerpAPI google_events, or DB fallback).
     try:
         rows = json.loads(task_results.get(PlannerTaskType.EVENTS_FINDER.value, "") or "[]")
         if isinstance(rows, list):
-            events = [e.get("name", "").strip() for e in rows if e.get("name")]
+            events = [_clean_event(e.get("name", "")) for e in rows if e.get("name")]
     except (json.JSONDecodeError, TypeError):
         pass
     # Live web events (Ticketmaster) — line format: "- Name | from €45".
@@ -258,7 +266,7 @@ def _select_restaurants_and_events(task_results: Dict[str, str]) -> Tuple[List[s
             text = line.strip().lstrip("-•").strip()
             if not text or text.lower().startswith(("source:", "http")):
                 continue
-            name = text.split("|", 1)[0].strip()   # drop the "| from €45" tail
+            name = _clean_event(text)
             if 3 < len(name) < 80:
                 events.append(name)
 
@@ -266,6 +274,8 @@ def _select_restaurants_and_events(task_results: Dict[str, str]) -> Tuple[List[s
     seen: set = set()
     deduped_events: List[str] = []
     for e in events:
+        if not e:
+            continue
         k = e.lower()
         if k not in seen:
             seen.add(k)

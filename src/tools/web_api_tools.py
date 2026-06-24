@@ -106,6 +106,127 @@ def fetch_live_attractions_sync(city: str) -> List[dict]:
         return []
 
 
+# ── Live restaurants + events (SerpAPI) with the same per-city disk cache ─────
+_LIVE_CACHE_PATH = Path.home() / ".cache" / "travel-agent" / "live_city_cache.json"
+_LIVE_CACHE_TTL = 60 * 60 * 24 * 14   # 14 days (restaurants/events shift faster than sights)
+
+
+def _load_live_cache() -> dict:
+    try:
+        return json.loads(_LIVE_CACHE_PATH.read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+
+
+def _save_live_cache(cache: dict) -> None:
+    try:
+        _LIVE_CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
+        _LIVE_CACHE_PATH.write_text(json.dumps(cache), encoding="utf-8")
+    except Exception as exc:
+        logger.debug("live cache write failed: %s", exc)
+
+
+def _live_cache_get(kind: str, city: str):
+    entry = (_load_live_cache().get(kind) or {}).get(city.strip().lower())
+    if entry and entry.get("items") and (time.time() - entry.get("ts", 0) < _LIVE_CACHE_TTL):
+        return entry["items"]
+    return None
+
+
+def _live_cache_put(kind: str, city: str, items: list) -> None:
+    if not items:
+        return
+    cache = _load_live_cache()
+    cache.setdefault(kind, {})[city.strip().lower()] = {"ts": time.time(), "items": items}
+    _save_live_cache(cache)
+
+
+def _serpapi_get(params: dict, timeout: float = 8.0):
+    """Single SerpAPI GET. Returns parsed JSON or None (never raises)."""
+    api_key = os.getenv("SERPAPI_KEY", "")
+    if not api_key or api_key.startswith("your_"):
+        return None
+    try:
+        resp = httpx.get(
+            "https://serpapi.com/search.json",
+            params={**params, "api_key": api_key},
+            timeout=timeout,
+        )
+        if resp.status_code != 200:
+            logger.warning("serpapi. engine=%s status=http_%d", params.get("engine"), resp.status_code)
+            return None
+        return resp.json()
+    except Exception as exc:
+        logger.error("serpapi. engine=%s error=%s", params.get("engine"), exc)
+        return None
+
+
+def fetch_live_restaurants_sync(city: str) -> List[dict]:
+    """
+    Live restaurants for *city* as [{name, cuisine, price_range, rating}] (DB-shaped),
+    from SerpAPI Google Maps. Disk-cached; returns [] on miss so callers fall back.
+    """
+    city_l = (city or "").strip().lower()
+    if not city_l:
+        return []
+    cached = _live_cache_get("restaurants", city_l)
+    if cached is not None:
+        return cached
+
+    data = _serpapi_get({"engine": "google_maps", "type": "search", "q": f"best restaurants in {city}", "hl": "en"})
+    if not data:
+        return []
+    items: List[dict] = []
+    for r in (data.get("local_results") or [])[:10]:
+        name = (r.get("title") or "").strip()
+        if not name:
+            continue
+        items.append({
+            "name": name,
+            "cuisine": (r.get("type") or (r.get("types") or ["Restaurant"])[0] or "Restaurant"),
+            "price_range": r.get("price") or "$$",
+            "rating": r.get("rating") or "",
+        })
+    _live_cache_put("restaurants", city_l, items)
+    if items:
+        logger.info("fetch_live_restaurants. source=serpapi city=%s count=%d", city, len(items))
+    return items
+
+
+def fetch_live_events_sync(city: str) -> List[dict]:
+    """
+    Live events for *city* as [{name, category, description}] (DB events_finder shape),
+    from SerpAPI Google Events. The name embeds the venue ("<Title> at <Venue>") so the
+    itinerary can map it. Disk-cached; returns [] on miss so callers fall back.
+    """
+    city_l = (city or "").strip().lower()
+    if not city_l:
+        return []
+    cached = _live_cache_get("events", city_l)
+    if cached is not None:
+        return cached
+
+    data = _serpapi_get({"engine": "google_events", "q": f"events in {city}", "hl": "en"})
+    if not data:
+        return []
+    items: List[dict] = []
+    for e in (data.get("events_results") or [])[:10]:
+        title = (e.get("title") or "").strip()
+        if not title:
+            continue
+        venue = ((e.get("venue") or {}).get("name") or "").strip()
+        addr = e.get("address") or []
+        if not venue and isinstance(addr, list) and addr:
+            venue = str(addr[0]).strip()
+        name = f"{title} at {venue}" if venue else title
+        when = ((e.get("date") or {}).get("when") or "").strip()
+        items.append({"name": name, "category": "Event", "description": when})
+    _live_cache_put("events", city_l, items)
+    if items:
+        logger.info("fetch_live_events. source=serpapi city=%s count=%d", city, len(items))
+    return items
+
+
 MAX_INPUT_LENGTH = 80
 _ALPHA_PATTERN = re.compile(r"^[a-zA-Z\s,\-\.]+$")
 
