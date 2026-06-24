@@ -300,6 +300,7 @@ export default function TravelMap({
             stopId: makeStopId(task.day.day, task.ii), dayNum: task.day.day, itemIdx: task.ii,
             type: task.item.type, name: task.name,
             detail: [task.item.time, task.item.detail || task.item.transit].filter(Boolean).join(' · '),
+            description: task.item.description || '',
             lat: geo.lat, lng: geo.lng,
           });
         } else if (task.kind === 'hotel') {
@@ -332,6 +333,7 @@ export default function TravelMap({
               stopId: makeStopId(task.day.day, task.ii), dayNum: task.day.day, itemIdx: task.ii,
               type: task.item.type, name: task.name,
               detail: [task.item.time, task.item.detail || task.item.transit].filter(Boolean).join(' · '),
+              description: task.item.description || '',
               lat: geo.lat, lng: geo.lng,
             })) setStops([...result]);
           } else {
@@ -647,15 +649,25 @@ export default function TravelMap({
     const stop = stops.find(s => s.stopId === selectedStop);
     if (!stop) { setInfo(null); return; }
     let cancelled = false;
+    const fromData = stop.description || '';
+    // Restaurants/events/hotels: use the accurate description from our live source
+    // (cuisine·rating·price, event date+venue) — Wikipedia fuzzy-search returns
+    // unrelated articles for specific venues. Wikipedia is only reliable for the
+    // famous landmarks, so reserve it for attractions (with a data fallback).
+    if (stop.type !== 'activity') {
+      setInfo({ name: stop.name, type: stop.type, detail: stop.detail,
+                desc: fromData, wikiTitle: null, loading: false });
+      return;
+    }
     setInfo({ name: stop.name, type: stop.type, detail: stop.detail, desc: '', wikiTitle: null, loading: true });
     fetchSummary(stop.name, destinationCity).then(res => {
       if (cancelled) return;
       const extract = res && res.extract;
       const desc = extract
         ? (extract.length > 320 ? extract.slice(0, 320).trim() + '…' : extract)
-        : '';
+        : fromData;
       setInfo({ name: stop.name, type: stop.type, detail: stop.detail, desc,
-                wikiTitle: res && res.title, loading: false });
+                wikiTitle: extract ? (res && res.title) : null, loading: false });
     });
     return () => { cancelled = true; };
   }, [selectedStop, stops]);

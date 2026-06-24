@@ -123,6 +123,8 @@ def build_itinerary(
     restaurant_names: Optional[List[str]] = None,
     event_names: Optional[List[str]] = None,
     connections: Optional[List[dict]] = None,
+    place_coords: Optional[Dict[str, dict]] = None,
+    place_meta: Optional[Dict[str, str]] = None,
 ) -> List[dict]:
     """
     Build a day-by-day schedule. Returns a list of day dicts:
@@ -297,8 +299,25 @@ def build_itinerary(
         days.append({"day": d, "title": "Departure day" if is_last else f"Day {d} — exploring",
                      "items": items})
 
-    # Keep every day's items in chronological order (zero-padded HH:MM sorts lexically).
+    # Attach known coordinates (live SerpAPI feeds + geocoded hotel) by place name,
+    # so the map pins them directly instead of relying on client-side geocoding —
+    # which makes every such row clickable (no dead clicks on restaurants/hotels).
+    coords = place_coords or {}
+    meta = place_meta or {}
     for day in days:
+        for it in day["items"]:
+            c = coords.get(str(it.get("place", "")).strip().lower())
+            if c and isinstance(c.get("lat"), (int, float)) and isinstance(c.get("lng"), (int, float)):
+                it["lat"] = c["lat"]
+                it["lng"] = c["lng"]
+            # Accurate "what is it" description straight from the live source
+            # (restaurant cuisine/rating/price, attraction category, event date +
+            # venue) — events match by full title, the rest by place name.
+            m = meta.get(str(it.get("title", "")).strip().lower()) \
+                or meta.get(str(it.get("place", "")).strip().lower())
+            if m:
+                it["description"] = m
+        # Keep each day's items in chronological order (zero-padded HH:MM sorts lexically).
         day["items"].sort(key=lambda it: it.get("time", "99:99"))
 
     logger.info(
