@@ -146,7 +146,23 @@ async def generate_final_plan(
     from src.services.routing import build_connections, render_connections_md
     hotel_name, attraction_names = _select_hotel_and_attractions(db_results)
 
-    section3, connections = await asyncio.gather(
+    # Geocode the hotel once (concurrently) so the check-in/out rows get a real pin
+    # — DB hotels carry no coordinates and don't reliably resolve client-side.
+    async def _hotel_coords():
+        if not hotel_name or not context.destination_city:
+            return None
+        try:
+            from src.tools.web_api_tools import geocode_place
+            data = json.loads(await geocode_place.ainvoke(
+                {"name": hotel_name, "city": context.destination_city}))
+            lat, lng = data.get("lat"), data.get("lng")
+            if isinstance(lat, (int, float)) and isinstance(lng, (int, float)) and (lat or lng):
+                return {"lat": float(lat), "lng": float(lng)}
+        except Exception:
+            pass
+        return None
+
+    section3, connections, hotel_pt = await asyncio.gather(
         generate_notes_section(
             context=context,
             dependency_result=dependency_result,
@@ -162,6 +178,7 @@ async def generate_final_plan(
             hotel_name=hotel_name,
             attraction_names=attraction_names,
         ),
+        _hotel_coords(),
     )
 
     routing_md = render_connections_md(connections, hotel_name)
@@ -169,6 +186,65 @@ async def generate_final_plan(
     # Day-by-day timeline schedule (deterministic) — powers the interactive UI.
     from src.services.itinerary import build_itinerary
     restaurant_names, event_names = _select_restaurants_and_events(task_results)
+    # Destination city centre (from the geocode result) — used to reject any live
+    # coordinate that lands in the wrong city.
+    city_center = None
+    try:
+        _g = json.loads(web_results.get(PlannerTaskType.GEOCODE_LOCATION.value, "") or "{}")
+        if isinstance(_g.get("lat"), (int, float)) and isinstance(_g.get("lng"), (int, float)):
+            city_center = (_g["lat"], _g["lng"])
+    except (json.JSONDecodeError, TypeError):
+        pass
+
+    # Real coordinates from the live feeds (+ geocoded hotel) so the map pins these
+    # directly → every such row is clickable.
+    place_coords = _collect_place_coords(context.destination_city, city_center)
+    if hotel_pt and hotel_name:
+        # Guard the hotel geocode against a wrong-city match too.
+        keep = True
+        if city_center:
+            try:
+                from src.services.routing import haversine_km
+                keep = haversine_km(city_center, (hotel_pt["lat"], hotel_pt["lng"])) <= 250.0
+            except Exception:
+                keep = True
+        if keep:
+            place_coords[hotel_name.strip().lower()] = hotel_pt
+
+    # Geocode the places the live feed didn't already pin — attractions with
+    # verbose names ("teamLab Planets TOKYO DMM") AND event venues (Google Events
+    # returns no coordinates), so both are clickable. Events are keyed by venue to
+    # match the itinerary item's `place`. Bounded + concurrent + city-guarded.
+    from src.services.itinerary import _event_place
+    _event_venues = [_event_place(e) for e in (event_names or []) if _event_place(e) != e]
+    missing, _seen_missing = [], set()
+    for name in list(attraction_names or []) + _event_venues:
+        key = name.strip().lower() if name else ""
+        if key and key not in place_coords and key not in _seen_missing:
+            _seen_missing.add(key)
+            missing.append(name)
+    missing = missing[:16]
+    if missing:
+        from src.tools.web_api_tools import geocode_place
+        from src.services.routing import haversine_km
+
+        async def _geo(name):
+            try:
+                d = json.loads(await geocode_place.ainvoke(
+                    {"name": name, "city": context.destination_city}))
+                lat, lng = d.get("lat"), d.get("lng")
+                if isinstance(lat, (int, float)) and isinstance(lng, (int, float)) and (lat or lng):
+                    if city_center is None or haversine_km(city_center, (lat, lng)) <= 250.0:
+                        return name, {"lat": float(lat), "lng": float(lng)}
+            except Exception:
+                pass
+            return name, None
+
+        for name, c in await asyncio.gather(*[_geo(n) for n in missing]):
+            if c:
+                place_coords[name.strip().lower()] = c
+
+    place_meta = _collect_place_meta(context.destination_city)
     itinerary = build_itinerary(
         context=context,
         task_results=task_results,
@@ -177,6 +253,8 @@ async def generate_final_plan(
         restaurant_names=restaurant_names,
         event_names=event_names,
         connections=connections,
+        place_coords=place_coords,
+        place_meta=place_meta,
     )
 
     sep = "\n\n---\n\n"
@@ -222,6 +300,112 @@ def _select_hotel_and_attractions(db_results: Dict[str, str]) -> Tuple[str, List
         pass
 
     return hotel_name, attractions
+
+
+def _collect_place_coords(city: str, city_center=None) -> Dict[str, dict]:
+    """
+    Map place-name → {lat,lng} for the destination, read straight from the cached
+    live fetchers (SerpAPI attractions/restaurants/events). Keyed to match the
+    itinerary items' `place` field: activity/restaurant by name, events by venue.
+    Used so the map pins these directly (no client-side geocoding) → clickable.
+
+    Coordinates are sourced here, NOT from the agent pipeline, because the inbound
+    PII redactor rewrites coordinate decimals (e.g. 139.74…) to "<PHONE_NUMBER>"
+    and corrupts the JSON — see experience_agent._strip_coords. These calls hit the
+    per-city disk cache the experience agent already populated (no extra API cost).
+
+    When *city_center* (lat,lng) is given, coordinates more than 250 km away are
+    dropped — SerpAPI sometimes returns a same-named place in the wrong city (e.g.
+    a NYC "Paris Café" for a Paris search), which would otherwise pin elsewhere.
+    """
+    from src.services.itinerary import _event_place
+    from src.tools.web_api_tools import (
+        fetch_live_attractions_sync, fetch_live_restaurants_sync, fetch_live_events_sync,
+    )
+    out: Dict[str, dict] = {}
+    if not city:
+        return out
+
+    def _near(lat, lng) -> bool:
+        if city_center is None:
+            return True
+        try:
+            from src.services.routing import haversine_km
+            return haversine_km(city_center, (float(lat), float(lng))) <= 250.0
+        except Exception:
+            return True
+
+    def _add(name: str, lat, lng) -> None:
+        if (name and isinstance(lat, (int, float)) and isinstance(lng, (int, float))
+                and (lat or lng) and _near(lat, lng)):
+            out[str(name).strip().lower()] = {"lat": float(lat), "lng": float(lng)}
+
+    try:
+        for x in fetch_live_attractions_sync(city):
+            _add(x.get("name"), x.get("lat"), x.get("lng"))
+    except Exception:
+        pass
+    try:
+        for x in fetch_live_restaurants_sync(city):
+            _add(x.get("name"), x.get("lat"), x.get("lng"))
+    except Exception:
+        pass
+    try:
+        for e in fetch_live_events_sync(city):
+            _add(_event_place(e.get("name", "")), e.get("lat"), e.get("lng"))
+    except Exception:
+        pass
+
+    return out
+
+
+def _collect_place_meta(city: str) -> Dict[str, str]:
+    """
+    Map place-name → accurate one-line description, read from the cached live
+    fetchers. Keyed to match itinerary items: restaurants/attractions by name,
+    events by their FULL title. Used for the map info card so descriptions come
+    from the real source (cuisine/rating/price, category, event date+venue)
+    instead of an unreliable Wikipedia fuzzy match.
+    """
+    from src.services.itinerary import _event_place
+    from src.tools.web_api_tools import (
+        fetch_live_attractions_sync, fetch_live_restaurants_sync, fetch_live_events_sync,
+    )
+    meta: Dict[str, str] = {}
+    if not city:
+        return meta
+
+    try:
+        for x in fetch_live_restaurants_sync(city):
+            parts = [x.get("cuisine")]
+            if x.get("rating"):
+                parts.append(f"★{x['rating']}")
+            if x.get("price_range"):
+                parts.append(str(x["price_range"]))
+            desc = " · ".join(str(p) for p in parts if p)
+            if x.get("name") and desc:
+                meta[str(x["name"]).strip().lower()] = desc
+    except Exception:
+        pass
+    try:
+        for x in fetch_live_attractions_sync(city):
+            if x.get("name") and x.get("category"):
+                meta[str(x["name"]).strip().lower()] = str(x["category"])
+    except Exception:
+        pass
+    try:
+        for e in fetch_live_events_sync(city):
+            name = e.get("name", "")
+            venue = _event_place(name)
+            bits = [e.get("description") or ""]
+            if venue and venue != name:
+                bits.append(venue)
+            desc = " · ".join(b for b in bits if b)
+            if name and desc:
+                meta[str(name).strip().lower()] = desc
+    except Exception:
+        pass
+    return meta
 
 
 def _select_restaurants_and_events(task_results: Dict[str, str]) -> Tuple[List[str], List[str]]:

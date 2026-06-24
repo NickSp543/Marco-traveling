@@ -51,13 +51,23 @@ def _save_attr_cache(cache: dict) -> None:
         logger.debug("attractions cache write failed: %s", exc)
 
 
+def _norm_place(name: str) -> str:
+    """Lowercase, strip accents/punctuation, collapse spaces — for name matching."""
+    import unicodedata
+    s = unicodedata.normalize("NFKD", str(name or "")).encode("ascii", "ignore").decode()
+    return " ".join(re.sub(r"[^a-z0-9 ]", " ", s.lower()).split())
+
+
 def fetch_live_attractions_sync(city: str) -> List[dict]:
     """
-    Return live attractions for *city* as [{name, category, price}] (DB-shaped).
+    Return live attractions for *city* as [{name, category, price, lat, lng}].
 
-    Hits the disk cache first; otherwise queries SerpAPI Google "top sights".
-    Returns [] on any miss/failure so the caller can fall back to the static DB.
-    Never raises.
+    Uses Google's curated "top sights" pack for QUALITY names (the famous
+    landmarks), then enriches each with coordinates matched from a Google Maps
+    search (top sights carry no gps). Conservative exact/substring matching avoids
+    wrong-place coords; unmatched (still-famous) names fall back to the map's
+    city-bounded geocoding. Disk-cached per city; [] on miss so the caller can fall
+    back to the static DB. Never raises.
     """
     city_l = (city or "").strip().lower()
     if not city_l:
@@ -68,42 +78,70 @@ def fetch_live_attractions_sync(city: str) -> List[dict]:
     if entry and entry.get("items") and (time.time() - entry.get("ts", 0) < _ATTR_CACHE_TTL):
         return entry["items"]
 
-    api_key = os.getenv("SERPAPI_KEY", "")
-    if not api_key or api_key.startswith("your_"):
-        return []
+    # 1) Curated quality list (no coordinates).
+    sights_data = _serpapi_get({"engine": "google", "q": f"top tourist attractions in {city}", "hl": "en"})
+    sights = ((sights_data or {}).get("top_sights") or {}).get("sights") or []
 
-    try:
-        resp = httpx.get(
-            "https://serpapi.com/search.json",
-            params={
-                "engine": "google",
-                "q": f"top tourist attractions in {city}",
-                "hl": "en",
-                "api_key": api_key,
-            },
-            timeout=8.0,
-        )
-        if resp.status_code != 200:
-            logger.warning("fetch_live_attractions. status=http_%d city=%s", resp.status_code, city)
-            return []
-        sights = (resp.json().get("top_sights") or {}).get("sights") or []
-        items: List[dict] = []
-        for s in sights[:20]:
-            name = (s.get("title") or "").strip()
-            if not name:
-                continue
-            price_match = re.search(r"\d[\d,]*", str(s.get("price") or ""))
-            price = int(price_match.group(0).replace(",", "")) if price_match else 0
-            category = (s.get("description") or "Attraction").strip()
-            items.append({"name": name, "category": category[:48], "price": price})
-        if items:
-            cache[city_l] = {"ts": time.time(), "items": items}
-            _save_attr_cache(cache)
-            logger.info("fetch_live_attractions. source=serpapi city=%s count=%d", city, len(items))
-        return items
-    except Exception as exc:
-        logger.error("fetch_live_attractions. status=exception city=%s error=%s", city, exc)
-        return []
+    # 2) Google Maps results → coordinate lookup by normalized name.
+    maps_data = _serpapi_get({"engine": "google_maps", "type": "search",
+                              "q": f"top tourist attractions in {city}", "hl": "en"})
+    maps_lookup: Dict[str, dict] = {}
+    for r in (maps_data or {}).get("local_results") or []:
+        g = r.get("gps_coordinates") or {}
+        n = _norm_place(r.get("title"))
+        if n and g.get("latitude") is not None:
+            maps_lookup.setdefault(n, {"lat": g["latitude"], "lng": g["longitude"],
+                                       "type": (r.get("type") or "").strip()})
+
+    def _match(name: str) -> dict:
+        n = _norm_place(name)
+        if n in maps_lookup:
+            return maps_lookup[n]
+        if len(n.split()) >= 2:  # avoid the bare city token matching everything
+            for mn, c in maps_lookup.items():
+                if len(mn.split()) >= 2 and (n in mn or mn in n):
+                    return c
+        return {}
+
+    items: List[dict] = []
+    seen: set = set()
+
+    def _push(name: str, category: str, price: int, coords: dict) -> None:
+        key = _norm_place(name)
+        if not name or not key or key in seen:
+            return
+        seen.add(key)
+        items.append({"name": name, "category": category, "price": price,
+                      "lat": coords.get("lat"), "lng": coords.get("lng")})
+
+    # Google's "top sights" description is sometimes an open/closed STATUS or hours
+    # ("Closed", "Opens 9 AM") rather than a category — prefer the clean Google Maps
+    # place type ("Buddhist temple", "Castle"), fall back to a non-status description.
+    _status_re = re.compile(r"open|clos|hours|\bam\b|\bpm\b|24/7|24 hours|⋅|·", re.IGNORECASE)
+    for s in sights[:20]:
+        name = (s.get("title") or "").strip()
+        price_match = re.search(r"\d[\d,]*", str(s.get("price") or ""))
+        price = int(price_match.group(0).replace(",", "")) if price_match else 0
+        m = _match(name)
+        desc = (s.get("description") or "").strip()
+        category = ((desc if desc and not _status_re.search(desc) else None)
+                    or m.get("type") or "Attraction")
+        _push(name, category[:48], price, m)
+
+    # Fall back to Maps results directly if the curated pack was empty.
+    if not items:
+        for r in ((maps_data or {}).get("local_results") or [])[:20]:
+            g = r.get("gps_coordinates") or {}
+            _push((r.get("title") or "").strip(), (r.get("type") or "Attraction"), 0,
+                  {"lat": g.get("latitude"), "lng": g.get("longitude")})
+
+    if items:
+        cache[city_l] = {"ts": time.time(), "items": items}
+        _save_attr_cache(cache)
+        with_coords = sum(1 for x in items if x.get("lat"))
+        logger.info("fetch_live_attractions. source=serpapi city=%s count=%d coords=%d",
+                    city, len(items), with_coords)
+    return items
 
 
 # ── Live restaurants + events (SerpAPI) with the same per-city disk cache ─────
@@ -181,11 +219,14 @@ def fetch_live_restaurants_sync(city: str) -> List[dict]:
         name = (r.get("title") or "").strip()
         if not name:
             continue
+        gps = r.get("gps_coordinates") or {}
         items.append({
             "name": name,
             "cuisine": (r.get("type") or (r.get("types") or ["Restaurant"])[0] or "Restaurant"),
             "price_range": r.get("price") or "$$",
             "rating": r.get("rating") or "",
+            "lat": gps.get("latitude"),
+            "lng": gps.get("longitude"),
         })
     _live_cache_put("restaurants", city_l, items)
     if items:
@@ -220,7 +261,9 @@ def fetch_live_events_sync(city: str) -> List[dict]:
             venue = str(addr[0]).strip()
         name = f"{title} at {venue}" if venue else title
         when = ((e.get("date") or {}).get("when") or "").strip()
-        items.append({"name": name, "category": "Event", "description": when})
+        gps = (e.get("event_location_map") or {}).get("gps_coordinates") or e.get("gps_coordinates") or {}
+        items.append({"name": name, "category": "Event", "description": when,
+                      "lat": gps.get("latitude"), "lng": gps.get("longitude")})
     _live_cache_put("events", city_l, items)
     if items:
         logger.info("fetch_live_events. source=serpapi city=%s count=%d", city, len(items))

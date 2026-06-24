@@ -28,6 +28,18 @@ from src.utils.logger import get_logger
 logger = get_logger("experience_agent")
 
 
+def _strip_coords(items: list) -> list:
+    """
+    Drop lat/lng before the result enters the agent pipeline.
+
+    Coordinates are decimals like 139.7454987 that the inbound PII redactor
+    (Presidio) mistakes for phone numbers and rewrites to "<PHONE_NUMBER>",
+    corrupting the JSON so the planner can't parse it. Coordinates are re-attached
+    later, straight from the cached fetchers, in plan_generator._collect_place_coords.
+    """
+    return [{k: v for k, v in d.items() if k not in ("lat", "lng")} for d in items]
+
+
 def _activities_live_or_db(city: str) -> str:
     """Dynamic attractions (SerpAPI top sights, cached) → static DB fallback."""
     try:
@@ -35,7 +47,7 @@ def _activities_live_or_db(city: str) -> str:
     except Exception:
         live = []
     if live:
-        return json.dumps(live, indent=2)
+        return json.dumps(_strip_coords(live), indent=2)
     return fetch_activities.invoke({"city": city})
 
 
@@ -46,7 +58,7 @@ def _restaurants_live_or_db(city: str) -> str:
     except Exception:
         live = []
     if live:
-        return json.dumps(live, indent=2)
+        return json.dumps(_strip_coords(live), indent=2)
     return fetch_restaurants.invoke({"city": city})
 
 
@@ -57,7 +69,7 @@ def _events_live_or_db(city: str, month: str) -> str:
     except Exception:
         live = []
     if live:
-        return json.dumps(live, indent=2)
+        return json.dumps(_strip_coords(live), indent=2)
     return events_finder.invoke({"city": city, "month": month or ""})
 
 
