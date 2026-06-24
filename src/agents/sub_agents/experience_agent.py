@@ -4,6 +4,7 @@ and local transport for the destination city.
 """
 
 import asyncio
+import json
 import time
 
 from src.agents.sub_agents.base import BaseSubAgent
@@ -17,9 +18,27 @@ from src.tools.db_tools import (
     fetch_weather,
     local_transport_guide,
 )
+from src.tools.web_api_tools import fetch_live_attractions_sync
 from src.utils.logger import get_logger
 
 logger = get_logger("experience_agent")
+
+
+def _activities_live_or_db(city: str) -> str:
+    """
+    Dynamic per-city attractions with a static fallback.
+
+    Tries live SerpAPI "top sights" (disk-cached → fast); if unavailable, falls
+    back to the static DB so plans never come up empty. Returns the same JSON
+    shape as fetch_activities so the rest of the pipeline is unchanged.
+    """
+    try:
+        live = fetch_live_attractions_sync(city)
+    except Exception:
+        live = []
+    if live:
+        return json.dumps(live, indent=2)
+    return fetch_activities.invoke({"city": city})
 
 
 class ExperienceAgent(BaseSubAgent):
@@ -57,8 +76,8 @@ class ExperienceAgent(BaseSubAgent):
 
         tasks = {
             "fetch_activities": asyncio.to_thread(
-                fetch_activities.invoke,
-                {"city": context.destination_city},
+                _activities_live_or_db,
+                context.destination_city,
             ),
             "fetch_restaurants": asyncio.to_thread(
                 fetch_restaurants.invoke,
@@ -79,10 +98,13 @@ class ExperienceAgent(BaseSubAgent):
                 fetch_weather.invoke,
                 {"city": context.destination_city, "month": context.travel_month},
             )
-            tasks["events_finder"] = asyncio.to_thread(
-                events_finder.invoke,
-                {"city": context.destination_city, "month": context.travel_month},
-            )
+        # Events don't require a month — fetch them regardless so the itinerary
+        # always has things to do (the tool filters by month when one is given,
+        # else returns all of the city's events).
+        tasks["events_finder"] = asyncio.to_thread(
+            events_finder.invoke,
+            {"city": context.destination_city, "month": context.travel_month or ""},
+        )
 
         keys = list(tasks.keys())
 

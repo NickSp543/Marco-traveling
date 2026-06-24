@@ -2026,6 +2026,7 @@ export default function App() {
             const feedbackText = feedback.trim();
             const blockedFb = feedbackText ? guardMessage(feedbackText) : null;
             if (blockedFb) {
+              setPlanBlocked(true);   // hide the map/plan for a rejected HITL update
               setMessages(prev => [...prev, { role: 'assistant', content: blockedFb }]);
               setFeedback('');
               return;
@@ -2042,11 +2043,13 @@ export default function App() {
     if (action === 'reject' && feedback.trim()) {
       const blockedFb = guardMessage(feedback.trim());
       if (blockedFb) {
+        setPlanBlocked(true);   // hide the map/plan for a rejected HITL update
         setMessages(prev => [...prev, { role: 'assistant', content: blockedFb }]);
         setFeedback('');
         setShowUpdateInput(false);
         return;
       }
+
     }
 
     // Optimistic: hide the review card the instant the user decides, so the UI

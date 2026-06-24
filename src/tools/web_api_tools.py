@@ -10,8 +10,10 @@ import asyncio
 import json
 import os
 import re
+import time
 from datetime import date as _today_date
-from typing import Dict
+from pathlib import Path
+from typing import Dict, List
 
 from src.utils.token_tracker import log_token_usage as _log_tokens
 
@@ -24,6 +26,85 @@ from src.config.settings import settings
 from src.utils.logger import get_logger
 
 logger = get_logger("web_api_tools")
+
+# ── Live attractions (SerpAPI "Top sights") + per-city file cache ────────────
+# Dynamic per-city attractions so the planner isn't limited to the static DB.
+# Cached on disk per city (SerpAPI free tier is only 250 searches/month and the
+# results barely change), so the first plan for a city costs one call and every
+# later one is instant. Falls back to the static DB when there's no key / no hit.
+_ATTR_CACHE_PATH = Path.home() / ".cache" / "travel-agent" / "attractions_cache.json"
+_ATTR_CACHE_TTL = 60 * 60 * 24 * 30   # 30 days
+
+
+def _load_attr_cache() -> dict:
+    try:
+        return json.loads(_ATTR_CACHE_PATH.read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+
+
+def _save_attr_cache(cache: dict) -> None:
+    try:
+        _ATTR_CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
+        _ATTR_CACHE_PATH.write_text(json.dumps(cache), encoding="utf-8")
+    except Exception as exc:
+        logger.debug("attractions cache write failed: %s", exc)
+
+
+def fetch_live_attractions_sync(city: str) -> List[dict]:
+    """
+    Return live attractions for *city* as [{name, category, price}] (DB-shaped).
+
+    Hits the disk cache first; otherwise queries SerpAPI Google "top sights".
+    Returns [] on any miss/failure so the caller can fall back to the static DB.
+    Never raises.
+    """
+    city_l = (city or "").strip().lower()
+    if not city_l:
+        return []
+
+    cache = _load_attr_cache()
+    entry = cache.get(city_l)
+    if entry and entry.get("items") and (time.time() - entry.get("ts", 0) < _ATTR_CACHE_TTL):
+        return entry["items"]
+
+    api_key = os.getenv("SERPAPI_KEY", "")
+    if not api_key or api_key.startswith("your_"):
+        return []
+
+    try:
+        resp = httpx.get(
+            "https://serpapi.com/search.json",
+            params={
+                "engine": "google",
+                "q": f"top tourist attractions in {city}",
+                "hl": "en",
+                "api_key": api_key,
+            },
+            timeout=8.0,
+        )
+        if resp.status_code != 200:
+            logger.warning("fetch_live_attractions. status=http_%d city=%s", resp.status_code, city)
+            return []
+        sights = (resp.json().get("top_sights") or {}).get("sights") or []
+        items: List[dict] = []
+        for s in sights[:20]:
+            name = (s.get("title") or "").strip()
+            if not name:
+                continue
+            price_match = re.search(r"\d[\d,]*", str(s.get("price") or ""))
+            price = int(price_match.group(0).replace(",", "")) if price_match else 0
+            category = (s.get("description") or "Attraction").strip()
+            items.append({"name": name, "category": category[:48], "price": price})
+        if items:
+            cache[city_l] = {"ts": time.time(), "items": items}
+            _save_attr_cache(cache)
+            logger.info("fetch_live_attractions. source=serpapi city=%s count=%d", city, len(items))
+        return items
+    except Exception as exc:
+        logger.error("fetch_live_attractions. status=exception city=%s error=%s", city, exc)
+        return []
+
 
 MAX_INPUT_LENGTH = 80
 _ALPHA_PATTERN = re.compile(r"^[a-zA-Z\s,\-\.]+$")

@@ -277,10 +277,22 @@ def test_itinerary_weaves_restaurants_into_meals():
 def test_itinerary_no_empty_days_with_few_activities():
     # 5 days but only 2 activities — later days must still be filled (meals + explore),
     # never left blank. Every non-arrival day has at least 2 items.
+    # The event must name a VENUE ("... at <Venue>") to be scheduled — bare
+    # festival names are dropped so the map never gets an unclickable pin.
     plan = build_itinerary(context=_ctx(5), task_results=_flights("2026-07-17 10:00"),
                            hotel_name="Ibis", activity_names=["A", "B"],
-                           restaurant_names=["R1", "R2"], event_names=["Jazz Fest"], connections=[])
+                           restaurant_names=["R1", "R2"], event_names=["Jazz Night at Blue Note"], connections=[])
     for d in plan[1:]:
         assert len(d["items"]) >= 2, f"day {d['day']} too empty: {d['items']}"
-    # the single event should have been used to fill a slot somewhere
-    assert any(i["type"] == "event" for d in plan for i in d["items"])
+    # the venued event should fill a slot once the activities run out, and its
+    # `place` must be the venue (geocodable), not the full event title.
+    evt = next((i for d in plan for i in d["items"] if i["type"] == "event"), None)
+    assert evt is not None and evt["place"] == "Blue Note"
+
+
+def test_itinerary_drops_venueless_events():
+    # A bare festival name (no "at <venue>") must NOT be scheduled on the timeline.
+    plan = build_itinerary(context=_ctx(3), task_results=_flights("2026-07-17 10:00"),
+                           hotel_name="Ibis", activity_names=["A"],
+                           restaurant_names=["R1"], event_names=["Sanno Matsuri Festival"], connections=[])
+    assert not any(i["type"] == "event" for d in plan for i in d["items"])

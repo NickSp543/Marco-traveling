@@ -121,6 +121,61 @@ async function geocodeWithFallback(name, city, hintCoords = null) {
   return geocodeSerial(`${name}, ${city}`, hintCoords);
 }
 
+// ── Brief place descriptions (Wikipedia REST summary, cached) ───────────────
+const WIKI_CACHE_KEY = 'marco_wiki_cache_v1';
+function getWikiCache() {
+  try { return JSON.parse(sessionStorage.getItem(WIKI_CACHE_KEY) || '{}'); } catch { return {}; }
+}
+function setWikiCache(c) {
+  try { sessionStorage.setItem(WIKI_CACHE_KEY, JSON.stringify(c)); } catch {}
+}
+// Loosen a plan title into a good Wikipedia search query: drop parentheticals,
+// the second half of "A & B", and trailing tour-ish words that aren't part of a
+// real place name ("... Day Trip", "... Walk", "... Tour", "... Entry").
+function cleanForSearch(title) {
+  return String(title || '')
+    .replace(/\([^)]*\)/g, '')
+    .replace(/\s*&.*$/, '')
+    .replace(/\s+(day\s+trip|walk|tour|entry|masterclass|experience)\s*$/i, '')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+}
+
+// Returns { extract, title } for the best-matching article, or null.
+// Uses the MediaWiki search generator (fuzzy) so names like "Tsukiji Outer
+// Market" or "Mount Fuji Day Trip" still resolve, disambiguated by city.
+async function fetchSummary(title, city = '') {
+  const base = cleanForSearch(title);
+  if (!base) return null;
+  const key = `${base}|${city}`.toLowerCase();
+  const cache = getWikiCache();
+  if (key in cache) return cache[key];          // cached hit OR cached miss (null)
+
+  const q = [base, city].filter(Boolean).join(' ');
+  let result = null;
+  try {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 6000);
+    const url = 'https://en.wikipedia.org/w/api.php?action=query&format=json&origin=*'
+      + '&redirects=1&generator=search&gsrlimit=1'
+      + `&gsrsearch=${encodeURIComponent(q)}`
+      + '&prop=extracts&exintro=1&explaintext=1&exchars=420';
+    const r = await fetch(url, { signal: ctrl.signal });
+    clearTimeout(timer);
+    if (r.ok) {
+      const d = await r.json();
+      const pages = d && d.query && d.query.pages;
+      if (pages) {
+        const best = Object.values(pages).sort((a, b) => (a.index || 0) - (b.index || 0))[0];
+        if (best && best.extract) result = { extract: best.extract, title: best.title || base };
+      }
+    }
+  } catch { /* network / timeout / abort */ }
+  cache[key] = result;
+  setWikiCache(cache);
+  return result;
+}
+
 function markerHtml(label, color, active) {
   const s = active ? 34 : 26, fs = active ? 12 : 10;
   const glow = active ? `, 0 0 0 5px ${color}44` : '';
@@ -158,6 +213,7 @@ export default function TravelMap({
   const [playing, setPlaying]       = useState(false);
   const [expanded, setExpanded]     = useState(false);
   const [mapReady, setMapReady]     = useState(false); // true once Leaflet is initialized
+  const [info, setInfo]             = useState(null);  // selected-stop info card
 
   const destinationKey = String(destinationCity || '').trim().toLowerCase();
   const propCoords     = useMemo(() => coordsFrom(coords), [coords]);
@@ -192,7 +248,14 @@ export default function TravelMap({
 
       const addStop = (stop) => {
         if (!validCoord(stop.lat, stop.lng)) return false;
-        const key = `${String(stop.name).toLowerCase()}|${Number(stop.lat).toFixed(4)}|${Number(stop.lng).toFixed(4)}`;
+        // Itinerary stops (stopId "d<day>_i<idx>") are unique per day+slot — a
+        // restaurant or place can legitimately recur on different days, so dedup
+        // those by stopId, NOT by name, or the recurring row loses its pin and a
+        // click can't pan to it. Overview-only hotel/activity stops still dedup
+        // by name+location to avoid clutter.
+        const key = String(stop.stopId).startsWith('d')
+          ? stop.stopId
+          : `${String(stop.name).toLowerCase()}|${Number(stop.lat).toFixed(4)}|${Number(stop.lng).toFixed(4)}`;
         if (seen.has(key)) return false;
         seen.add(key);
         result.push({ ...stop, order: order++ });
@@ -212,13 +275,18 @@ export default function TravelMap({
           tasks.push({ kind: 'itinerary', day, item, ii, name });
         }
       }
-      for (let i = 0; i < hotelList.length; i++) {
-        const h = hotelList[i], name = placeNameFrom(h);
-        if (name) tasks.push({ kind: 'hotel', h, i, name });
-      }
-      for (let i = 0; i < activityList.length; i++) {
-        const a = activityList[i], name = placeNameFrom(a);
-        if (name) tasks.push({ kind: 'activity', a, i, name });
+      // Only fall back to the flat hotel/activity lists when there is no
+      // day-by-day itinerary; otherwise the itinerary is the source of truth and
+      // these would just duplicate its stops (cluttering the map).
+      if (itineraryList.length === 0) {
+        for (let i = 0; i < hotelList.length; i++) {
+          const h = hotelList[i], name = placeNameFrom(h);
+          if (name) tasks.push({ kind: 'hotel', h, i, name });
+        }
+        for (let i = 0; i < activityList.length; i++) {
+          const a = activityList[i], name = placeNameFrom(a);
+          if (name) tasks.push({ kind: 'activity', a, i, name });
+        }
       }
 
       // ── Phase 1: Add all items that already have coordinates (instant) ──
@@ -489,6 +557,12 @@ export default function TravelMap({
     const { stops: s, panel: p, activeDay: d, isDark: dk, hoverStop: h, selectedStop: sel, onHoverStop: onH, onSelectStop: onSel, transitLegs: tl } = latestRef.current;
     if (!s.length) return;
     renderMarkers(s, p, d, dk, h, sel, onH, onSel, false, tl);
+    // Honor a pending selection once its pin finishes geocoding: a click made
+    // before the stop existed would otherwise never pan/highlight (desync).
+    if (sel) {
+      const target = s.find(st => st.stopId === sel);
+      if (target) mapRef.current?.panTo([target.lat, target.lng], { animate: true, duration: 0.5 });
+    }
   }, [stops, panel, activeDay, isDark, mapReady, renderMarkers]);
 
   // Restyle on hover/selection change — no refit, no pan guard reset
@@ -559,6 +633,25 @@ export default function TravelMap({
     fitToVisible(L, visible, isDayP, true);
     userPannedRef.current = false;
   }, [fitToVisible]);
+
+  // ── Selected-stop info card (brief "what is it" description) ───────────────
+  useEffect(() => {
+    if (!selectedStop) { setInfo(null); return; }
+    const stop = stops.find(s => s.stopId === selectedStop);
+    if (!stop) { setInfo(null); return; }
+    let cancelled = false;
+    setInfo({ name: stop.name, type: stop.type, detail: stop.detail, desc: '', wikiTitle: null, loading: true });
+    fetchSummary(stop.name, destinationCity).then(res => {
+      if (cancelled) return;
+      const extract = res && res.extract;
+      const desc = extract
+        ? (extract.length > 320 ? extract.slice(0, 320).trim() + '…' : extract)
+        : '';
+      setInfo({ name: stop.name, type: stop.type, detail: stop.detail, desc,
+                wikiTitle: res && res.title, loading: false });
+    });
+    return () => { cancelled = true; };
+  }, [selectedStop, stops]);
 
   // ── Derived display state ─────────────────────────────────────────────────
   const hasStops    = stops.length > 0;
@@ -663,6 +756,48 @@ export default function TravelMap({
         )}
 
         <div ref={containerRef} style={{ width: '100%', height: '100%' }} />
+
+        {/* Selected-stop info window — brief description of what was clicked */}
+        {info && (
+          <div style={{
+            position: 'absolute', top: 50, right: 10, zIndex: 850, width: 248, maxWidth: 'calc(100% - 20px)',
+            background: isDark ? 'rgba(20,26,38,0.94)' : 'rgba(255,253,250,0.96)',
+            border: `1px solid ${isDark ? 'rgba(255,255,255,0.1)' : 'rgba(74,62,48,0.13)'}`,
+            borderRadius: 12, padding: '12px 14px', backdropFilter: 'blur(10px)',
+            boxShadow: '0 12px 36px rgba(0,0,0,0.22)',
+            color: isDark ? 'rgba(255,255,255,0.86)' : 'rgba(36,31,25,0.9)',
+          }}>
+            <button
+              onClick={() => { setInfo(null); onSelectStop?.(null); }}
+              title="Close"
+              style={{ position: 'absolute', top: 8, right: 8, border: 'none', background: 'transparent',
+                cursor: 'pointer', color: 'inherit', opacity: 0.55, fontSize: 14, lineHeight: 1, padding: 2 }}
+            >✕</button>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 7, marginBottom: 6, paddingRight: 16 }}>
+              <span style={{ width: 9, height: 9, borderRadius: '50%', flexShrink: 0,
+                background: TYPE_COLORS[info.type] || '#2c7a55' }} />
+              <span style={{ fontWeight: 700, fontSize: 13.5, lineHeight: 1.25 }}>{info.name}</span>
+            </div>
+            {info.detail && (
+              <div style={{ fontSize: 11, opacity: 0.6, marginBottom: 6 }}>{info.detail}</div>
+            )}
+            <div style={{ fontSize: 12, lineHeight: 1.5, opacity: 0.85 }}>
+              {info.loading
+                ? 'Loading description…'
+                : (info.desc || 'No description available for this spot — tap the marker for map details.')}
+            </div>
+            {!info.loading && info.desc && (
+              <a
+                href={info.wikiTitle
+                  ? `https://en.wikipedia.org/wiki/${encodeURIComponent(info.wikiTitle.replace(/\s+/g, '_'))}`
+                  : `https://en.wikipedia.org/w/index.php?search=${encodeURIComponent(info.name)}`}
+                target="_blank" rel="noopener noreferrer"
+                style={{ display: 'inline-block', marginTop: 8, fontSize: 11, fontWeight: 600,
+                  color: isDark ? '#42c0e6' : '#0d6e87', textDecoration: 'none' }}
+              >Read more ↗</a>
+            )}
+          </div>
+        )}
 
         {/* Expand / collapse */}
         <div style={{ position: 'absolute', top: 10, right: 10, zIndex: 800 }}>
