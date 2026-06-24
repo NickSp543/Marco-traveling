@@ -15,6 +15,7 @@ Reuses the same real signals as the rest of Epic 2:
 from __future__ import annotations
 
 import json
+from collections import deque
 from typing import Any, Dict, List, Optional, Tuple
 
 from src.utils.logger import get_logger
@@ -54,6 +55,21 @@ def _hhmm(hour: int, minute: int = 0) -> str:
     return f"{hour:02d}:{minute:02d}"
 
 
+def _event_place(name: str) -> str:
+    """
+    Best-effort venue for geocoding an event title.
+
+    Event names are often "<Event> at <Venue>" (e.g. "Traditional Sumo Tournament
+    at Ryogoku Kokugikan"). The venue is what the map can pin, so we extract the
+    text after the last ' at '. Falls back to the full name when there's no venue.
+    """
+    import re
+    m = re.search(r"\s+at\s+(.+)$", name, re.IGNORECASE)
+    if m and len(m.group(1).strip()) >= 3:
+        return m.group(1).strip()
+    return name
+
+
 def _cheapest_flight(task_results: Dict[str, str]) -> Optional[dict]:
     """Return the cheapest live flight dict (with times), if any."""
     raw = task_results.get("fetch_live_flights") or task_results.get("fetch_flights") or ""
@@ -91,8 +107,11 @@ def _transit_lookup(connections: Optional[List[dict]]) -> Dict[str, str]:
 
 
 _LUNCH = "13:00"
-_MORNING_SLOT = "09:30"
-_AFTERNOON_SLOT = "15:30"
+# Packed day: two morning + two afternoon activity slots around lunch/dinner,
+# plus an optional evening event — so each full day is dense with things to do.
+_MORNING_SLOTS = ("09:00", "11:00")
+_AFTERNOON_SLOTS = ("14:30", "16:30")
+_EVENING_EVENT = "21:00"
 
 
 def build_itinerary(
@@ -131,8 +150,27 @@ def build_itinerary(
     transit = _transit_lookup(connections)
     city = getattr(context, "destination_city", None) or "the city"
 
-    act_q = list(activities)
-    evt_q = list(events)
+    # Keep only events that name a geocodable VENUE ("... at <Venue>") so every
+    # scheduled event maps; bare festival names are skipped (they still show in
+    # the plan's Live Events section, just not on the timeline).
+    venued_events = [e for e in events if _event_place(e) != e]
+
+    # Hybrid scheduling: one merged "outings" queue interleaves activities with a
+    # venued event roughly every 3rd slot — so live events surface at varied times
+    # across afternoons/evenings and days, mixed in with attractions, rather than
+    # a rigid one-event-at-21:00 rule. Starts with activities so mornings aren't
+    # concerts.
+    def _interleave(acts, evts, gap=3):
+        merged, ai, ei = [], 0, 0
+        while ai < len(acts) or ei < len(evts):
+            for _ in range(gap):
+                if ai < len(acts):
+                    merged.append(("activity", acts[ai])); ai += 1
+            if ei < len(evts):
+                merged.append(("event", evts[ei])); ei += 1
+        return merged
+
+    outings = deque(_interleave(activities, venued_events))
     _meal_idx = {"i": 0}
 
     def _meal(time_str: str, label: str) -> dict:
@@ -145,19 +183,36 @@ def build_itinerary(
         return {"time": time_str, "type": "meal", "title": label,
                 "place": "", "detail": f"Local food in {city}", "transit": ""}
 
+    def _activity_item(time_str: str, name: str) -> dict:
+        return {"time": time_str, "type": "activity", "title": name,
+                "place": name, "detail": "", "transit": transit.get(name.lower(), "")}
+
+    def _outing(time_str: str, *, guaranteed: bool):
+        """Next item from the merged activity+event queue (hybrid). When the queue
+        is empty: a 'free' explore item for guaranteed slots, else nothing."""
+        if outings:
+            kind, name = outings.popleft()
+            if kind == "event":
+                return {"time": time_str, "type": "event", "title": name,
+                        "place": _event_place(name), "detail": "Local event", "transit": ""}
+            return _activity_item(time_str, name)
+        if guaranteed:
+            return {"time": time_str, "type": "free",
+                    "title": f"Explore {city} at your own pace",
+                    "place": "", "detail": "Wander a neighbourhood, browse local markets and cafés", "transit": ""}
+        return None
+
     def _explore_slot(time_str: str) -> dict:
-        """Fill an empty slot with a real activity → event → explore fallback."""
-        if act_q:
-            name = act_q.pop(0)
-            return {"time": time_str, "type": "activity", "title": name,
-                    "place": name, "detail": "", "transit": transit.get(name.lower(), "")}
-        if evt_q:
-            name = evt_q.pop(0)
-            return {"time": time_str, "type": "event", "title": name,
-                    "place": name, "detail": "Local event", "transit": ""}
-        return {"time": time_str, "type": "free",
-                "title": f"Explore {city} at your own pace",
-                "place": "", "detail": "Wander a neighbourhood, browse local markets and cafés", "transit": ""}
+        """Guaranteed slot — always returns something (activity/event or explore)."""
+        return _outing(time_str, guaranteed=True)
+
+    def _real_slot(time_str: str):
+        """Extra slot — an activity/event if one remains, else nothing."""
+        return _outing(time_str, guaranteed=False)
+
+    def _evening_slot(time_str: str):
+        """Evening extra — pulls from the same merged queue (event or activity)."""
+        return _outing(time_str, guaranteed=False)
 
     days: List[dict] = []
 
@@ -189,32 +244,55 @@ def build_itinerary(
                      "detail": "Late check-in — confirm reception hours" if late else "Drop bags, freshen up",
                      "transit": ""})
 
-    if not late and checkin_hour <= 17:
-        day1.append(_explore_slot(_hhmm(checkin_hour + 1, 30)))
-    if day1 and not late and checkin_hour < 20:
-        day1.append(_meal(_EVENING_MEAL, "Dinner"))
+    # Fill the rest of the arrival day with activities when the traveller still
+    # has daylight (one guaranteed + extras until the evening).
+    if not late:
+        if checkin_hour <= 17:
+            day1.append(_explore_slot(_hhmm(checkin_hour + 1, 0)))
+        if checkin_hour <= 15:
+            extra = _real_slot(_hhmm(checkin_hour + 3, 0))
+            if extra:
+                day1.append(extra)
+        if day1 and checkin_hour < 20:
+            day1.append(_meal(_EVENING_MEAL, "Dinner"))
+            ev = _evening_slot(_EVENING_EVENT)
+            if ev:
+                day1.append(ev)
     days.append({"day": 1, "title": "Arrival & check-in" + (" (late arrival)" if late else ""),
                  "items": day1})
 
-    # ── Middle + last days — always substantive (meals + explore fallback) ────
+    # ── Middle + last days — packed with multiple activities ──────────────────
     for d in range(2, duration + 1):
         is_last = d == duration
         items: List[dict] = []
 
         if is_last:
+            # Departure day stays lighter: a morning outing, checkout, lunch.
+            items.append(_explore_slot("09:00"))
+            extra = _real_slot("10:00")
+            if extra:
+                items.append(extra)
             items.append({"time": _LAST_DAY_CHECKOUT, "type": "checkout",
                           "title": f"Check out — {hotel_name}" if hotel_name else "Hotel check-out",
                           "place": hotel_name or "",
                           "detail": "Store luggage if your flight is later", "transit": ""})
-            # One last morning outing if anything is left.
-            if act_q or evt_q:
-                items.append(_explore_slot(_MORNING_SLOT))
             items.append(_meal(_LUNCH, "Lunch"))
         else:
-            items.append(_explore_slot(_MORNING_SLOT))
+            # Two morning activities, lunch, two afternoon activities, dinner,
+            # and an evening event when one is available — a full, dense day.
+            items.append(_explore_slot(_MORNING_SLOTS[0]))
+            s = _real_slot(_MORNING_SLOTS[1])
+            if s:
+                items.append(s)
             items.append(_meal(_LUNCH, "Lunch"))
-            items.append(_explore_slot(_AFTERNOON_SLOT))
+            items.append(_explore_slot(_AFTERNOON_SLOTS[0]))
+            s = _real_slot(_AFTERNOON_SLOTS[1])
+            if s:
+                items.append(s)
             items.append(_meal(_EVENING_MEAL, "Dinner"))
+            ev = _evening_slot(_EVENING_EVENT)
+            if ev:
+                items.append(ev)
 
         days.append({"day": d, "title": "Departure day" if is_last else f"Day {d} — exploring",
                      "items": items})

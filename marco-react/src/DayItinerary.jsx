@@ -37,7 +37,12 @@ export default function DayItinerary({
   hoverStop, selectedStop,
   playing = false,
   onPlayTour,
+  mappedStops = null,
 }) {
+  // When the map reports which stops it actually pinned, only those rows are
+  // clickable — otherwise a stop that failed to geocode looks clickable but
+  // does nothing. null = not reported yet → allow clicks (optimistic).
+  const mappedSet = mappedStops ? new Set(mappedStops) : null;
   const days = asArray(itinerary);
   const firstDay = days[0]?.day ?? 1;
   const activeDay = activeDayProp != null ? activeDayProp : firstDay;
@@ -119,7 +124,9 @@ export default function DayItinerary({
           const meta = TYPE_META[item.type] || TYPE_META.free;
           const stopId = makeStopId(activeDay, idx);
           const isLast = idx === (currentItems.length - 1);
-          const clickable = meta.isPlace;
+          // Clickable only if it's a place AND (the map hasn't reported yet OR it
+          // actually pinned this stop) — prevents dead clicks on un-geocoded rows.
+          const clickable = meta.isPlace && (mappedSet === null || mappedSet.has(stopId));
           const highlighted = hoverStop === stopId || selectedStop === stopId;
           const color = meta.color;
 

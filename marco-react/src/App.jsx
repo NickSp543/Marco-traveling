@@ -1577,6 +1577,8 @@ export default function App() {
   const [activeDay, setActiveDay]     = useState(1);
   const [hoverStop, setHoverStop]     = useState(null);
   const [selectedStop, setSelectedStop] = useState(null);
+  const [mappedStops, setMappedStops] = useState([]);   // stopIds the map actually pinned
+  const handleMappedStops = useCallback((ids) => setMappedStops(ids), []);
   const [vw, setVw] = useState(() => window.innerWidth);
   const [mobileView, setMobileView] = useState('chat'); // 'chat' | 'trip'
 
@@ -2026,6 +2028,7 @@ export default function App() {
             const feedbackText = feedback.trim();
             const blockedFb = feedbackText ? guardMessage(feedbackText) : null;
             if (blockedFb) {
+              setPlanBlocked(true);   // hide the map/plan for a rejected HITL update
               setMessages(prev => [...prev, { role: 'assistant', content: blockedFb }]);
               setFeedback('');
               return;
@@ -2042,11 +2045,13 @@ export default function App() {
     if (action === 'reject' && feedback.trim()) {
       const blockedFb = guardMessage(feedback.trim());
       if (blockedFb) {
+        setPlanBlocked(true);   // hide the map/plan for a rejected HITL update
         setMessages(prev => [...prev, { role: 'assistant', content: blockedFb }]);
         setFeedback('');
         setShowUpdateInput(false);
         return;
       }
+
     }
 
     // Optimistic: hide the review card the instant the user decides, so the UI
@@ -3604,6 +3609,7 @@ export default function App() {
                       selectedStop={selectedStop}
                       onHoverStop={setHoverStop}
                       onSelectStop={setSelectedStop}
+                      onMappedStops={handleMappedStops}
                       tourControlRef={tourRef}
                       onPlayingChange={setTourPlaying}
                     />
@@ -3723,6 +3729,7 @@ export default function App() {
                           hoverStop={hoverStop} selectedStop={selectedStop}
                           onHoverStop={setHoverStop}
                           onSelectStop={id => { setSelectedStop(prev => prev === id ? null : id); }}
+                          mappedStops={mappedStops}
                           playing={tourPlaying}
                           onPlayTour={() => tourPlaying ? tourRef.current?.stop?.() : tourRef.current?.start?.()}
                         />

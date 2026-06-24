@@ -108,7 +108,7 @@ graph TD
     subgraph TIER1 ["Tier 1 · DB-backed Agents  (asyncio.gather — via DBSupervisor)"]
         T_AGT["TransportAgent\nfetch_flights · check_visa"]:::tier1Node
         S_AGT["StayAgent\nfetch_hotels"]:::tier1Node
-        E_AGT["ExperienceAgent\nfetch_activities · fetch_restaurants\nfetch_weather · events_finder\nlocal_transport_guide · airport_transfer_info"]:::tier1Node
+        E_AGT["ExperienceAgent\nfetch_activities · fetch_restaurants\nfetch_weather · events_finder\nlocal_transport_guide · airport_transfer_info\n▸ live first (SerpAPI, disk cache) → DB fallback\n_activities_live_or_db · _restaurants_live_or_db · _events_live_or_db"]:::tier1Node
     end
 
     subgraph TIER2 ["Tier 2 · Hierarchical Web Agents  (asyncio.gather · deterministic direct-call · no LLM/ReAct loop)"]
@@ -218,13 +218,19 @@ graph TD
         subgraph SA ["StayAgent  agent_name=stay_agent"]
             FH[fetch_hotels\ndb_tools.fetch_hotels]:::dbTool
         end
-        subgraph EA ["ExperienceAgent  agent_name=experience_agent"]
-            FA[fetch_activities]:::dbTool
-            FR[fetch_restaurants]:::dbTool
+        subgraph EA ["ExperienceAgent  agent_name=experience_agent  (live→DB hybrid)"]
+            FLA["fetch_live_attractions_sync\nSerpAPI top-sights  →  disk cache"]:::webTool
+            FLR_S["fetch_live_restaurants_sync\nSerpAPI Google Maps  →  disk cache"]:::webTool
+            FLE_S["fetch_live_events_sync\nSerpAPI Google Events  →  disk cache"]:::webTool
+            FA["_activities_live_or_db\nfetch_activities (DB fallback)"]:::dbTool
+            FR["_restaurants_live_or_db\nfetch_restaurants (DB fallback)"]:::dbTool
+            EV["_events_live_or_db\nevents_finder (DB fallback)"]:::dbTool
             FW[fetch_weather]:::dbTool
-            EV[events_finder]:::dbTool
             LT[local_transport_guide]:::dbTool
             AT[airport_transfer_info]:::dbTool
+            FLA --> FA
+            FLR_S --> FR
+            FLE_S --> EV
         end
     end
 
@@ -477,7 +483,7 @@ graph TD
 
 ## 7. Epic 2 — Live Search, Maps & Deterministic Plan-Enrichment Hooks (Tasks 2.2–2.6)
 
-*Epic 2 adds **no new graph nodes** — the topology stays at 12 nodes. Two things change: (1) the **search engine** behind every web tool is now the unified `_web_search()` (Serper.dev primary → Tavily fallback), and (2) after `WebSupervisor` returns the vetted merged results, `master_planner` runs a **deterministic, no-LLM enrichment pipeline** (`plan_generator` / `plan_enricher` + the new `services/`) that builds map URLs, point-to-point connections, booking links, and the day-by-day itinerary. The time-conflict critic (Task 2.4) reads the live-flight result inside the existing `critic` node.*
+*Epic 2 adds **no new graph nodes** — the topology stays at 12 nodes. Two things change: (1) the **search engine** behind every web tool is now the unified `_web_search()` (Serper.dev primary → Tavily fallback), and (2) after `WebSupervisor` returns the vetted merged results, `master_planner` runs a **deterministic, no-LLM enrichment pipeline** (`plan_generator` / `plan_enricher` + the new `services/`) that builds map URLs, point-to-point connections, booking links, and the day-by-day itinerary. The time-conflict critic (Task 2.4) reads the live-flight result inside the existing `critic` node. A subsequent branch (feat/dynamic-attractions-rich-itineraries) extends ExperienceAgent with a live→DB hybrid data strategy and packs the itinerary builder with two morning + two afternoon slots plus an optional evening event per day.*
 
 ```mermaid
 graph TD
@@ -519,3 +525,70 @@ graph TD
 | Time-conflict critic (2.4) | `critic._detect_time_conflicts` inside the existing `critic` node | none — advisory; never flips `passed` (no extra replan edge) |
 | Day-by-day itinerary | `services/itinerary.py` → `FinalPlan.itinerary` | none — consumed by the React timeline |
 | Full-stack delivery | `src/api/main.py` (SSE) + `marco-react/` | the graph is unchanged; the API streams the **same** node events the CLI prints |
+| **Dynamic live attractions / restaurants / events** | `ExperienceAgent._activities_live_or_db`, `_restaurants_live_or_db`, `_events_live_or_db` — `fetch_live_attractions_sync` / `fetch_live_restaurants_sync` / `fetch_live_events_sync` (SerpAPI, disk cache) called first; static DB tool only when live list is empty | none — internal to ExperienceAgent; same result keys consumed downstream |
+| **Packed itinerary days** | `services/itinerary.py` — `_MORNING_SLOTS = ("09:00","11:00")`, `_AFTERNOON_SLOTS = ("14:30","16:30")`, `_EVENING_EVENT = "21:00"` — two morning + two afternoon activities + optional evening event per full day | none — enrichment step only; `FinalPlan.itinerary` schema unchanged |
+| **Hybrid event interleaving** | `itinerary._interleave(acts, evts, gap=3)` — activities and venued events merged into one `deque`; an event is injected every 3rd slot; only events with a geocodable " at \<Venue\>" substring enter the timeline | none — internal scheduling; venue filter keeps every timeline entry mappable |
+| **Map info card (Wikipedia on-demand)** | `TravelMap.fetchSummary()` — MediaWiki search-generator API (fuzzy, 6 s timeout); `sessionStorage` key-value cache (`marco_wiki_cache_v1`); triggered on map-pin click | none — pure frontend; no backend route; `info` state drives the card overlay |
+| **Dead-click prevention** | `TravelMap.onMappedStops` prop — set of stop IDs that received a valid geocode; `DayItinerary` disables click handlers on rows whose ID is absent from the set | none — frontend-only callback; no API change |
+
+---
+
+## 8. Frontend Map & Timeline Architecture
+
+*This section documents the two-way sync between the React map (`TravelMap`) and the day timeline (`DayItinerary`), the on-demand Wikipedia info card, and the dead-click prevention mechanism introduced in `feat/dynamic-attractions-rich-itineraries`. No backend routes change — all interactions are browser-side.*
+
+```mermaid
+graph TD
+    classDef mapNode      fill:#E3F2FD,stroke:#1E88E5,stroke-width:2px
+    classDef timeNode     fill:#E8F5E9,stroke:#4CAF50,stroke-width:2px
+    classDef cacheNode    fill:#D4EDDA,stroke:#28A745,stroke-width:2px
+    classDef apiNode      fill:#FFF3E0,stroke:#FB8C00,stroke-width:2px
+    classDef uiNode       fill:#F3E5F5,stroke:#9C27B0,stroke-width:2px
+    classDef gateNode     fill:#FFF9C4,stroke:#F9A825,stroke-width:2px
+
+    ITIN_DATA["FinalPlan.itinerary\n(per-day items with title + place fields\ndelivered via FastAPI SSE → React state)"]:::uiNode
+
+    subgraph TM ["TravelMap.jsx"]
+        NOM["Nominatim geocoding\ngeocodeName(name, city)\nserial queue · 1 req/s rate-limit\ncoords → Leaflet marker"]:::apiNode
+        MC["MarkerClusterGroup\nstop markers with numbered labels\ncolour-coded by type (activity/event/hotel)"]:::mapNode
+        MS{"stop selected\n(marker click)"}:::mapNode
+        FS["fetchSummary(title, city)\nMediaWiki search-generator\nfuzzy · 6 s timeout\ncleanForSearch() strips parentheticals,\n'& …', tour-ish suffixes"]:::apiNode
+        WC["sessionStorage cache\nmarco_wiki_cache_v1\nkey = 'base|city' (lowercase)\ncaches hits AND misses (null)"]:::cacheNode
+        IC["info card overlay\n{ extract, title } state\nshown in map panel on selection"]:::uiNode
+        OMS["onMappedStops callback\nreports Set of geocoded stop IDs\nto parent after all markers placed"]:::gateNode
+    end
+
+    subgraph DI ["DayItinerary.jsx"]
+        ROWS["Timeline rows\none per itinerary item"]:::timeNode
+        DC{"stop ID in\nmappedStops set?"}:::gateNode
+        CLK_OK["click enabled\n→ TravelMap.highlightName()\n→ TravelMap.focusNames()\n(two-way map sync)"]:::timeNode
+        CLK_OFF["click disabled\n(grey cursor, no handler)\ndead-click prevention"]:::timeNode
+    end
+
+    WIKI["Wikipedia REST\nMediaWiki Action API\nhttps://en.wikipedia.org/w/api.php\n?generator=search&prop=extracts"]:::apiNode
+
+    ITIN_DATA --> NOM
+    NOM -- "coords resolved" --> MC
+    NOM -- "geocoded IDs" --> OMS
+    MC --> MS
+    MS -- "pin clicked" --> FS
+    FS -- "cache hit" --> IC
+    FS -- "cache miss" --> WIKI --> WC --> IC
+
+    OMS -- "mappedStops Set" --> DC
+    ITIN_DATA --> ROWS
+    ROWS --> DC
+    DC -- "yes" --> CLK_OK
+    DC -- "no"  --> CLK_OFF
+
+    CLK_OK -- "highlightName /\nfocusNames" --> MC
+```
+
+### Two-way sync summary
+
+| Direction | Trigger | Mechanism |
+|---|---|---|
+| Timeline → Map | User clicks an enabled timeline row | `DayItinerary` calls `TravelMap.highlightName(name)` (pulse active marker) and `TravelMap.focusNames([name])` (pan + zoom to pin) via refs |
+| Map → Timeline | User clicks a map marker | `onSelectStop(stopId)` propagates to `DayItinerary`; matching row is scrolled into view and highlighted |
+| Dead-click gate | After all markers are placed | `TravelMap` calls `onMappedStops(new Set(geocodedIds))`; `DayItinerary` renders click-disabled rows for any stop not in the set |
+| Info card | Map-pin click (after geocode) | `fetchSummary(title, city)` → MediaWiki API → `sessionStorage` cache → `info` state → overlay renders `{ extract, title }` |

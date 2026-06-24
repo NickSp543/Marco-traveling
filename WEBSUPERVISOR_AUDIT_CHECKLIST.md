@@ -13,6 +13,7 @@ graphify path "WebSupervisor" "CyberAgent"        # confirm WebSupervisor still 
 graphify path "DBSupervisor" "CyberAgent"          # MUST be test-only / inferred — DBSupervisor owns none
 graphify explain "secure_tool"                      # confirm only researcher.py imports it
 git diff --stat origin/main -- src/agents/web_supervisor.py src/agents/cyber_agent.py
+git diff --stat origin/main -- src/agents/sub_agents/experience_agent.py src/tools/web_api_tools.py src/services/itinerary.py
 ```
 
 ---
@@ -60,6 +61,25 @@ git diff --stat origin/main -- src/agents/web_supervisor.py src/agents/cyber_age
 
 - [ ] `pytest tests/test_web_supervisor.py tests/test_injection_red_team.py tests/test_sub_agents_parallel.py -v` passes.
 - [ ] `graphify update .` run and any topology drift reconciled back into [GRAPHS.md](GRAPHS.md) / [SubG.md](SubG.md).
+
+---
+
+## H. ExperienceAgent Live-Data Path (feat/dynamic-attractions-rich-itineraries)
+
+- [ ] SerpAPI results enter `ExperienceAgent.run()` via `_activities_live_or_db` / `_restaurants_live_or_db` / `_events_live_or_db`, are stored in `PlannerToolResults.raw_results`, and reach WebSupervisor Steps 4–6 through the normal merged-results path — **no bypass of the inbound scrub**.
+- [ ] The disk cache at `~/.cache/travel-agent/` is **not** a trust boundary: cached content is passed through `PlannerToolResults` and re-scrubbed by Steps 4–6 on every use, not trusted as pre-vetted.
+- [ ] `fetch_live_attractions_sync`, `fetch_live_restaurants_sync`, and `fetch_live_events_sync` each return `[]` on API key absence, placeholder key (`startswith("your_")`), non-200 HTTP status, or any exception — no stub data injected, no exception propagated to the caller.
+- [ ] Venue-tagged event names (`"<Title> at <Venue>"`) are constructed by Marco's own code in `web_api_tools.py` (`fetch_live_events_sync`) — the format string is controlled by Marco, not reproduced verbatim from SerpAPI, reducing the injection surface to the `title` and `venue.name` fields only.
+- [ ] `SERPAPI_KEY` validation occurs before any network call: `_serpapi_get()` checks `not api_key or api_key.startswith("your_")` and returns `None` immediately — no external request is made with an unconfigured key.
+- [ ] `fetch_live_*_sync` are synchronous functions called only via `asyncio.to_thread(...)` inside `ExperienceAgent.run()` — no new `async def` boundary is introduced, and no `asyncio.run()` nesting occurs.
+
+---
+
+## I. Itinerary Builder — Venue Extraction & Event Filtering
+
+- [ ] `_event_place(name)` extracts the venue by regex (`r"\s+at\s+(.+)$"`) and returns the matched text — it only moves a substring of the event name, it does not evaluate or execute it.
+- [ ] The `venued_events` filter (`[e for e in events if _event_place(e) != e]`) ensures **only** events with an extractable venue reach the timeline; events whose name carries no " at <Venue>" suffix are excluded from scheduling (they remain in the plan's Live Events section).
+- [ ] `_interleave(acts, evts, gap=3)` is pure Python — no network calls, no LLM calls, and no access to `AgentState`; it cannot be influenced by injected content beyond the already-scrubbed event and activity name strings it receives.
 
 ---
 

@@ -304,22 +304,42 @@ def airport_transfer_info(city: str) -> str:
 
 
 @tool
-def events_finder(city: str, month: str) -> str:
+def events_finder(city: str, month: str = "") -> str:
     """
-    Find events, festivals, and things happening in a city during a specific month.
+    Find events, festivals, and things happening in a city.
+
     city: city name (e.g. 'Paris', 'Berlin').
-    month: month name in English (e.g. 'june', 'december').
+    month: optional month name in English (e.g. 'june'). When given, events are
+           filtered to that month; when omitted, all of the city's events are
+           returned so the itinerary always has things to do.
     Returns events with name, category, and description.
     """
-    query = """
-        SELECT name, category, description
-        FROM events
-        WHERE LOWER(city) = ? AND LOWER(month) = ?
-        ORDER BY name ASC
-    """
-    results = _run_query(query, (city.strip().lower(), month.strip().lower()))
+    city_l = city.strip().lower()
+    month_l = (month or "").strip().lower()
+
+    if month_l:
+        results = _run_query(
+            "SELECT name, category, description FROM events "
+            "WHERE LOWER(city) = ? AND LOWER(month) = ? ORDER BY name ASC",
+            (city_l, month_l),
+        )
+        # Fall back to all city events if nothing matches that specific month,
+        # so a monthless or off-season trip still surfaces events to do.
+        if isinstance(results, list) and not results:
+            results = _run_query(
+                "SELECT name, category, description FROM events "
+                "WHERE LOWER(city) = ? ORDER BY name ASC",
+                (city_l,),
+            )
+    else:
+        results = _run_query(
+            "SELECT name, category, description FROM events "
+            "WHERE LOWER(city) = ? ORDER BY name ASC",
+            (city_l,),
+        )
+
     if isinstance(results, str):
         return results
     if not results:
-        return f"No events found in {city} during {month}."
+        return f"No events found in {city}."
     return json.dumps(results, indent=2)
