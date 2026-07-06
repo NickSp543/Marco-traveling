@@ -21,8 +21,13 @@ import logging
 import sys
 import warnings
 
-warnings.warn = lambda *args, **kwargs: None  # suppress all third-party warnings
-logging.disable(logging.CRITICAL)             # suppress log output to the terminal
+# `--debug` keeps third-party warnings and log output visible for live troubleshooting
+# (e.g. if a demo misbehaves on stage); the default quiet mode suppresses both for a
+# clean console. This only toggles the existing suppression — no logic changes.
+DEBUG_MODE = "--debug" in sys.argv
+if not DEBUG_MODE:
+    warnings.warn = lambda *args, **kwargs: None  # suppress all third-party warnings
+    logging.disable(logging.CRITICAL)             # suppress log output to the terminal
 
 from src.config.settings import ConfigurationError, settings
 
@@ -93,10 +98,74 @@ def _run_health_check() -> int:
         else:
             print(f"    [UNSET] {name}  (fallback data will be used)")
 
+    # SERPAPI_KEY is read directly from the environment by the live-data helpers
+    # (src/tools/web_api_tools.py), not via settings — absence degrades to the static DB.
+    serpapi_key = os.getenv("SERPAPI_KEY", "")
+    if serpapi_key and not serpapi_key.startswith("your_"):
+        print("    [SET]   SERPAPI_KEY  (live attractions/restaurants/events enabled)")
+    else:
+        print("    [UNSET] SERPAPI_KEY  (static DB fallback will be used)")
+
+    # 6. Goal-integrity / invariant consistency checks — catch config drift that would
+    #    otherwise surface as a mid-run crash or a silently-wrong agent decision.
+    print("\n  Invariant & consistency checks:")
+
+    # 6a. Supported-city lists in the LLM prompts must match the registry. A city present
+    #     in SUPPORTED_CITIES but absent from a hardcoded prompt list passes regex validation
+    #     yet the Groq/planner stage rejects or ignores it (the documented "Tel Aviv bug").
+    try:
+        from src.config.city_registry import SUPPORTED_CITIES
+        from src.prompts.validator_prompt import VALIDATOR_SYSTEM_PROMPT
+        from src.prompts.planner_prompt import PLANNER_SYSTEM_PROMPT
+        drift = sorted(
+            city for city in SUPPORTED_CITIES
+            if city not in VALIDATOR_SYSTEM_PROMPT or city not in PLANNER_SYSTEM_PROMPT
+        )
+        if drift:
+            _fail("Supported-city prompt consistency", f"in registry but missing from a prompt list: {', '.join(drift)}")
+        else:
+            _ok("Supported-city prompt consistency", f"{len(SUPPORTED_CITIES)} cities aligned across registry + prompts")
+    except Exception as exc:
+        _fail("Supported-city prompt consistency", str(exc))
+
+    # 6b. Every PlannerTaskType must have a _TASK_REQUIREMENTS entry (invariant #15); a
+    #     missing one raises KeyError mid-plan.
+    try:
+        from src.models.planner import PlannerTaskType
+        from src.agents.planner_dependencies import _TASK_REQUIREMENTS
+        unmapped = sorted(t.value for t in PlannerTaskType if t not in _TASK_REQUIREMENTS)
+        if unmapped:
+            _fail("PlannerTaskType requirements map", f"no _TASK_REQUIREMENTS entry for: {', '.join(unmapped)}")
+        else:
+            _ok("PlannerTaskType requirements map", f"all {len(list(PlannerTaskType))} task types mapped")
+    except Exception as exc:
+        _fail("PlannerTaskType requirements map", str(exc))
+
+    # 6c. Semantic-cache hit threshold must be the canonical 0.85 (invariant #11).
+    try:
+        from src.services.semantic_cache import DEFAULT_HIT_THRESHOLD
+        if DEFAULT_HIT_THRESHOLD == 0.85:
+            _ok("Semantic cache hit threshold", "0.85 (inclusive)")
+        else:
+            _fail("Semantic cache hit threshold", f"expected 0.85, found {DEFAULT_HIT_THRESHOLD}")
+    except Exception as exc:
+        _fail("Semantic cache hit threshold", str(exc))
+
+    # 6d. spaCy model for Presidio PII redaction (CyberAgent Step 5). Optional — absent
+    #     means PII redaction passes text through unchanged (never crashes).
+    try:
+        import spacy
+        if spacy.util.is_package("en_core_web_sm"):
+            print("    [SET]   spaCy model en_core_web_sm  (Presidio PII redaction active)")
+        else:
+            print("    [UNSET] spaCy model en_core_web_sm  (PII redaction passthrough — run: python -m spacy download en_core_web_sm)")
+    except ImportError:
+        print("    [UNSET] spaCy not installed  (PII redaction passthrough)")
+
     # Summary
     print("\n" + "-" * 40)
     if checks_failed:
-        print(f"  {checks_passed} passed, {checks_failed} failed — fix the issues above and re-run.\n")
+        print(f"  {checks_passed} passed, {checks_failed} failed - fix the issues above and re-run.\n")
         return 1
     print(f"  All {checks_passed} checks passed. Marco is ready.\n")
     return 0

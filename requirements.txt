@@ -4,7 +4,7 @@ uvicorn>=0.23.0
 
 # API rate limiting (Vector 4 — Denial of Wallet / bot abuse)
 slowapi>=0.1.9
-
+itsdangerous
 # API session auth (Vector 3 — signed HTTP-only cookies + Google ID-token verify)
 itsdangerous>=2.0
 google-auth>=2.0

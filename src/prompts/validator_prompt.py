@@ -92,7 +92,7 @@ sorting, recursion, Python/Java/JavaScript, functions, classes, loops
 -- -
 
 ## BLOCKED_CITY — Block if the message mentions traveling to a city NOT in this list:
-Supported: Paris, London, Tokyo, New York, Berlin
+Supported: Paris, London, Tokyo, New York, Berlin, Tel Aviv
 
 Blocked examples: Rome, Dubai, Barcelona, Sydney, Amsterdam, Bangkok, Madrid,
 Singapore, Istanbul, Los Angeles, Chicago, Toronto, Seoul, and any other city.
