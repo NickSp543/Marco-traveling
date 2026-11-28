@@ -7,7 +7,7 @@ Responsibilities (per Epic 3 decomposition):
   experience_web_research — synthesized activity & culture summary
 
 Tools:
-  fetch_live_events      — Ticketmaster API (static-event fallback)
+  fetch_live_events      — SerpAPI Google Events → Ticketmaster → static fallback
   fetch_local_breweries  — Open Brewery DB (text fallback)
 
 Performance design (no build/node change — internals only):

@@ -499,7 +499,7 @@ async def geocode_location(city: str) -> str:
 
 @tool
 async def fetch_live_events(city: str) -> str:
-    """Query Ticketmaster for upcoming events in a city."""
+    """Find upcoming events in a city (SerpAPI Google Events, then Ticketmaster)."""
     try:
         city_clean = _sanitize(city, "city")
     except ValueError as err:
@@ -507,8 +507,18 @@ async def fetch_live_events(city: str) -> str:
 
     city_lower = city_clean.lower()
 
-    api_key = os.getenv("TICKETMASTER_API_KEY")
-    if not api_key or api_key.startswith("your_"):
+    # Primary: SerpAPI Google Events — same source + 14-day per-city disk cache
+    # as the itinerary path, so this usually costs no extra SerpAPI search.
+    live = await asyncio.to_thread(fetch_live_events_sync, city_clean)
+    if live:
+        lines = [f"- {e['name']} | {e['description']}" if e.get("description") else f"- {e['name']}"
+                 for e in live[:5]]
+        logger.info("fetch_live_events. source=serpapi city=%s count=%d", city_clean, len(lines))
+        return "\n".join(lines)
+
+    # Secondary: Ticketmaster (only when a real key is configured).
+    api_key = os.getenv("TICKETMASTER_API_KEY", "")
+    if not api_key or api_key.startswith("your_") or api_key.endswith("_here"):
         logger.info("fetch_live_events. status=key_missing city=%s using=fallback", city_clean)
         return _MOCK_EVENTS.get(city_lower, f"- Local Discovery Tour available in {city_clean}.")
 

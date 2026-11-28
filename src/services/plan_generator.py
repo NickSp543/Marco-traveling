@@ -46,6 +46,13 @@ _cyber = CyberAgent()
 _MAX_FEEDBACK_CHARS = 300
 
 
+def _budget_label(context) -> str:
+    """Budget line for LLM prompts — 'flexible' instead of '$None' when unset."""
+    if context.total_budget:
+        return f"${context.total_budget} {context.currency or 'USD'}"
+    return "flexible (no fixed budget)" if context.budget_flexible else "not specified"
+
+
 def _money_value(value) -> Optional[float]:
     if value in (None, ""):
         return None
@@ -144,7 +151,7 @@ async def generate_final_plan(
     # Google Maps directions deep links. Run concurrently with the Notes LLM call
     # so its geocoding adds no extra wall-clock to the request.
     from src.services.routing import build_connections, render_connections_md
-    hotel_name, attraction_names = _select_hotel_and_attractions(db_results)
+    hotel_name, attraction_names = _select_hotel_and_attractions(db_results, context.hotel_preference)
 
     # Geocode the hotel once (concurrently) so the check-in/out rows get a real pin
     # — DB hotels carry no coordinates and don't reliably resolve client-side.
@@ -279,16 +286,21 @@ async def generate_final_plan(
     return markdown, structured
 
 
-def _select_hotel_and_attractions(db_results: Dict[str, str]) -> Tuple[str, List[str]]:
-    """Pick the cheapest hotel name + top activity names for routing (Task 2.5)."""
+def _select_hotel_and_attractions(
+    db_results: Dict[str, str],
+    hotel_preference: Optional[str] = None,
+) -> Tuple[str, List[str]]:
+    """Pick the preferred hotel (cheapest by default) + top activity names for routing (Task 2.5)."""
+    from src.services.plan_enricher import order_hotels_by_preference
+
     hotel_name = ""
     try:
         hotels = json.loads(db_results.get(PlannerTaskType.FETCH_HOTELS.value, "") or "[]")
         if isinstance(hotels, list) and hotels:
-            priced = [h for h in hotels if isinstance(h.get("price_per_night"), (int, float))]
-            chosen = min(priced, key=lambda h: h["price_per_night"]) if priced else hotels[0]
+            ordered = order_hotels_by_preference(hotels, hotel_preference)
+            chosen = ordered[0] if ordered else hotels[0]
             hotel_name = (chosen.get("name") or "").strip()
-    except (json.JSONDecodeError, TypeError):
+    except (json.JSONDecodeError, TypeError, AttributeError):
         pass
 
     attractions: List[str] = []
@@ -520,7 +532,7 @@ async def generate_notes_section(
                 f"Planning mode: {planning_mode}\n"
                 f"{critic_context}"
                 f"{feedback_line}"
-                f"Traveler budget: ${context.total_budget} {context.currency or 'USD'}\n"
+                f"Traveler budget: {_budget_label(context)}\n"
                 f"Cost result: {cost_raw or 'not calculated'}\n"
                 f"Missing required fields: {missing_fields or 'none'}\n"
                 f"DB tool results (key: status): {db_status}\n"
@@ -546,7 +558,7 @@ async def generate_notes_section(
                 SystemMessage(content=get_prompt("final_answer_prompt")),
                 HumanMessage(content=(
                     f"Planning mode: {planning_mode}\n"
-                    f"Traveler budget: ${context.total_budget} {context.currency or 'USD'}\n"
+                    f"Traveler budget: {_budget_label(context)}\n"
                     f"DB tool results (key: status): {db_status}\n"
                     f"Web tool results (key: status): {web_status}"
                 )),
@@ -644,7 +656,9 @@ def _build_final_plan(
         raw_hotels = db_results.get(PlannerTaskType.FETCH_HOTELS.value, "")
         if raw_hotels:
             try:
-                for h in json.loads(raw_hotels)[:5]:
+                from src.services.plan_enricher import order_hotels_by_preference
+                # Preferred hotel first — the UI pre-selects index 0.
+                for h in order_hotels_by_preference(json.loads(raw_hotels), context.hotel_preference)[:5]:
                     name = h.get("name", "")
                     hotels.append(HotelOption(
                         name=name,

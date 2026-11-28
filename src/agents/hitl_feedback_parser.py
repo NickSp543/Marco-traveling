@@ -45,6 +45,20 @@ def apply_hitl_feedback(
     context = _apply_date_range_override(context, fb_lower)
     context = _apply_duration_override(context, fb_lower)
     context = _apply_budget_override(context, fb_lower)
+    context = _apply_hotel_preference_override(context, fb_lower)
+    return context
+
+
+def _apply_hotel_preference_override(context: TripContext, fb_lower: str) -> TripContext:
+    # "find me a more luxurious hotel", "cheaper hotel please" — sets
+    # hotel_preference so diff_changed_tasks re-costs the trip and the plan picks
+    # a hotel that matches (plan_enricher.order_hotels_by_preference).
+    from src.agents.context_enricher import _extract_hotel_preference
+
+    preference = _extract_hotel_preference(fb_lower)
+    if preference and preference != context.hotel_preference:
+        logger.info("HITL edit: hotel preference override -> %s", preference)
+        return _validated_copy(context, hotel_preference=preference)
     return context
 
 

@@ -130,6 +130,7 @@ def _build_context_from_text(message_text: str, state: AgentState) -> TripContex
         destination_country=destination_country,
         duration_days=duration_days,
         total_budget=_extract_total_budget(text) or state.get("total_budget"),
+        budget_flexible=_extract_budget_flexible(text),
         currency=_extract_currency(message_text) or state.get("currency"),
         travel_month=_extract_travel_month(text),
         num_travelers=_extract_num_travelers(text) or state.get("num_travelers"),
@@ -637,6 +638,24 @@ def _extract_total_budget(text: str) -> Optional[float]:
     return None
 
 
+_FLEXIBLE_BUDGET_RE = re.compile(
+    r"\b(?:flexible|open|unlimited|any)\s+budget\b"                # "flexible budget"
+    r"|\bbudget\s*(?:is\s+|:\s*)?(?:flexible|open|unlimited)\b"   # "budget is flexible"
+    r"|\bno\s+(?:fixed\s+|set\s+)?(?:budget|spending)\s+(?:limit|cap)s?\b"  # "no budget limit"
+    r"|\bno\s+(?:fixed|set)\s+budget\b",                           # "no fixed budget"
+    re.IGNORECASE,
+)
+
+
+def _extract_budget_flexible(text: str) -> Optional[bool]:
+    """
+    True when the user explicitly declines to set a budget ("my budget is
+    flexible", "no budget limit"). Returns None — not False — when unstated, so
+    the flag survives context merges (merges skip None values).
+    """
+    return True if _FLEXIBLE_BUDGET_RE.search(text) else None
+
+
 def _extract_currency(text: str) -> Optional[str]:
     """
     Extracts ISO-4217 currency code from budget-related phrases.
@@ -688,14 +707,29 @@ def _extract_num_travelers(text: str) -> Optional[int]:
     return None
 
 
+# "more luxurious hotel", "something nicer", "upscale", "5 star", "luxury" ...
+_LUXURY_HOTEL_RE = re.compile(
+    r"\b(?:5|five)[\s-]?stars?\b|\bluxur(?:y|ious)\b|\b(?:upscale|high[\s-]?end|posh|fancy|fancier)\b"
+    r"|\b(?:nicer|better|premium)\s+(?:hotel|place|stay|accommodation)",
+    re.IGNORECASE,
+)
+# "cheaper hotel", "budget hotel", "affordable place to stay", "a hostel" ...
+_BUDGET_HOTEL_RE = re.compile(
+    r"\b(?:cheap|cheaper|cheapest|budget|affordable|inexpensive|less\s+expensive)\s+"
+    r"(?:hotels?|hostels?|places?|stays?|accommodations?|rooms?)\b|\bhostels?\b",
+    re.IGNORECASE,
+)
+
+
 def _extract_hotel_preference(text: str) -> Optional[str]:
     """
-    Extracts simple hotel preferences.
+    Extracts simple hotel preferences. The returned labels are matched by
+    plan_enricher.is_luxury_hotel_preference ("5-star") when choosing the hotel.
     """
-    if re.search(r"5[\s-]?star", text) or re.search(r"five[\s-]?star", text) or "luxury" in text:
+    if _LUXURY_HOTEL_RE.search(text):
         return "Prefers 5-star hotels"
 
-    if "cheap hotel" in text or "budget hotel" in text:
+    if _BUDGET_HOTEL_RE.search(text):
         return "Prefers budget hotels"
 
     if "city center" in text or "central hotel" in text:
@@ -745,6 +779,14 @@ def _extract_activity_preference(text: str) -> Optional[str]:
     return None
 
 
+_BUDGET_STYLE_RE = re.compile(
+    r"\bon\s+a\s+(?:tight\s+|low\s+|small\s+|shoestring\s+)?budget\b"
+    r"|\b(?:low|tight|small|limited|shoestring)\s+budget\b"
+    r"|\bbudget[\s-](?:trip|travel(?:l?ers?)?|style|friendly|vacation|holiday|backpacking)\b",
+    re.IGNORECASE,
+)
+
+
 def _extract_travel_style(text: str) -> Optional[str]:
     """
     Extracts general travel style.
@@ -752,8 +794,9 @@ def _extract_travel_style(text: str) -> Optional[str]:
     if "luxury" in text:
         return "luxury"
 
-    # Exclude "budget $N" / "budget €N" patterns — that's a financial amount, not travel style.
-    if re.search(r"\bbudget\b(?!\s*[\$€£₪¥\d])", text):
+    # Only "budget" used as a travel style ("budget travel", "on a budget") —
+    # never the money word ("a budget of $2000", "my budget is flexible").
+    if _BUDGET_STYLE_RE.search(text):
         return "budget"
 
     if "relaxed" in text or "slow pace" in text:

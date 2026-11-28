@@ -165,7 +165,37 @@ def _loop_stop_message(tool_call_count: int) -> dict:
     }
 
 
-async def _aresearch(user_message: str, tool_call_count: int) -> dict:
+def _trip_context_hint(state: AgentState) -> str:
+    """
+    One trusted line describing the user's current trip, built from our own
+    validated TripContext (never from free text), so a follow-up like "what will
+    the weather be like?" is answered for the planned destination and dates
+    instead of asking the user to repeat them.
+    """
+    from datetime import date
+
+    tc = state.get("trip_context") or {}
+    parts = []
+    if tc.get("destination_city"):
+        parts.append(f"destination {tc['destination_city']}")
+    if tc.get("travel_start_date") and tc.get("travel_end_date"):
+        parts.append(f"dates {tc['travel_start_date']} to {tc['travel_end_date']}")
+    elif tc.get("travel_month"):
+        parts.append(f"travel month {tc['travel_month']}")
+    if tc.get("duration_days"):
+        parts.append(f"{tc['duration_days']} days")
+    if not parts:
+        # No trip yet — still anchor "now" so "what's the weather in Tel Aviv?"
+        # is answered for the current month instead of asking for one.
+        return f"Context: today is {date.today().isoformat()}."
+    return (
+        f"Context: today is {date.today().isoformat()}. The user has a planned trip ("
+        + ", ".join(parts)
+        + "). If their question does not name a place or time, answer it for this trip."
+    )
+
+
+async def _aresearch(user_message: str, tool_call_count: int, context_hint: str = "") -> dict:
     """Async research core — bounded ReAct loop with parallel per-wave tool fan-out."""
     model = get_model(temperature=0, bind_tools=_SECURE_TOOLS)
 
@@ -176,10 +206,10 @@ async def _aresearch(user_message: str, tool_call_count: int) -> dict:
         + _PARALLEL_DIRECTIVE
         + canary_fragment
     )
-    conversation = [
-        SystemMessage(content=system_prompt),
-        HumanMessage(content=user_message),
-    ]
+    conversation = [SystemMessage(content=system_prompt)]
+    if context_hint:
+        conversation.append(SystemMessage(content=context_hint))
+    conversation.append(HumanMessage(content=user_message))
 
     used_signatures: set[tuple[str, str]] = set()
 
@@ -296,7 +326,7 @@ def run_researcher(state: AgentState) -> dict:
         }
 
     result = _run_async_safely(
-        _aresearch(user_message, tool_call_count),
+        _aresearch(user_message, tool_call_count, _trip_context_hint(state)),
         default=None,
         timeout=_RESEARCH_TIMEOUT,
     )

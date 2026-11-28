@@ -58,7 +58,9 @@ def build_db_section(context: TripContext, db_results: Dict[str, str], has_live_
 
     budget_str = (
         f"${context.total_budget:,.2f} {context.currency or 'USD'}"
-        if context.total_budget else "—"
+        if context.total_budget
+        else "Flexible" if context.budget_flexible
+        else "—"
     )
     airport = context.origin_airport or "—"
     origin_city = _AIRPORT_CITY.get(airport.upper(), context.origin_country or "—")
@@ -426,8 +428,13 @@ def build_web_section(web_results: Dict[str, str]) -> str:
             dest_cur = curr.get("destination_currency", "")
             pass_cur = curr.get("passport_currency", "")
 
+            # No user budget → the converted amount is a rate-lookup placeholder;
+            # show exchange rates only, never a made-up "budget".
+            placeholder = bool(curr.get("budget_is_placeholder"))
+
             parts.append(f"**Currency Conversion**{source}")
-            parts.append(f"- Budget: {curr.get('original', '—')} = {curr.get('converted', '—')}")
+            if not placeholder:
+                parts.append(f"- Budget: {curr.get('original', '—')} = {curr.get('converted', '—')}")
 
             inv = curr.get("inverse_rate")
             if inv and dest_cur:
@@ -438,7 +445,7 @@ def build_web_section(web_results: Dict[str, str]) -> str:
                 parts.append(f"- 1 {dest_cur} = {one_in_pass} ({pass_cur})")
 
             budget_in_pass = curr.get("budget_in_passport")
-            if budget_in_pass and pass_cur and pass_cur != "USD":
+            if budget_in_pass and pass_cur and pass_cur != "USD" and not placeholder:
                 parts.append(f"- Full budget in {pass_cur}: {budget_in_pass}")
 
             parts.append("")

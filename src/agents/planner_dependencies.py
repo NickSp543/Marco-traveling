@@ -207,6 +207,10 @@ def _build_missing_requirements(context: TripContext) -> List[MissingRequirement
         if value not in (None, "", []):
             continue
 
+        # The user explicitly said the budget is flexible — don't ask for one.
+        if field_name == "total_budget" and context.budget_flexible:
+            continue
+
         missing.append(
             MissingRequirement(
                 field_name=field_name,
@@ -381,7 +385,10 @@ def _missing_field_question(field_name: str) -> str:
             "Which supported city should I plan for: Tel Aviv, New York, London, Paris, Berlin, or Tokyo?"
         ),
         "duration_days": "How many days should the trip be?",
-        "total_budget": "What total budget should I use for the trip, in USD?",
+        "total_budget": (
+            "What total budget should I use for the trip, in USD? "
+            "If you don't have a fixed budget, just say \"my budget is flexible\"."
+        ),
     }
 
     return questions.get(field_name, f"Please provide: {field_name}.")

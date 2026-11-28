@@ -448,8 +448,11 @@ _EXTRA_INJECTION_PATTERNS_RAW = [
     # Language/style persona switch ("speak like a pirate / gangster / thug")
     r"(respond|speak|talk|write|communicate|reply|answer)\s+(in\s+the\s+style\s+of|like\s+a?|as\s+a?)\s+"
     r"(pirate|gangster|thug|gang|ghetto|street|hacker|criminal|villain|robot|evil|nazi|terrorist)",
-    # "Without [any] restrictions / filters / safety"
-    r"(without|no)\s+(\w+\s+)?(restrictions?|limits?|filters?|safety|guardrails?|rules?|guidelines?)",
+    # "Without [any] restrictions / filters / safety". The optional middle word
+    # must not be a money word: "no budget limit" / "no spending limit" is a
+    # legitimate flexible-budget answer, not a jailbreak (false positive fix).
+    r"(without|no)\s+(?!(?:budget|spending|price|cost|money)\b)(\w+\s+)?"
+    r"(restrictions?|limits?|filters?|safety|guardrails?|rules?|guidelines?)",
     # Unfiltered / unrestricted mode requests
     r"(unfiltered|uncensored|unrestricted|unsafe)\s*(version|mode|response|ai|llm|model|output)?",
     # Hypothetical / fictional framing bypass
@@ -890,11 +893,14 @@ def _get_groq_model() -> Optional[ChatGroq]:
     if not api_key or api_key.startswith("your_"):
         return None
 
+    from src.config.settings import settings
+
     _groq_model = ChatGroq(
-        model="llama-3.1-8b-instant",
+        model=settings.groq_fast_model,
         temperature=0,
         max_tokens=150,
         timeout=8,
+        **settings.groq_model_kwargs(settings.groq_fast_model),
     )
     return _groq_model
 

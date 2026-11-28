@@ -117,7 +117,7 @@ _TOOL_NETWORK_POLICY: Dict[str, Tuple[str, ...]] = {
     "geocode_place":           ("google.serper.dev", "opencagedata.com", "openstreetmap.org"),
     "live_currency_conversion": ("exchangerate-api.com", "open.er-api.com"),
     "fetch_country_metadata":  ("restcountries.com",),
-    "fetch_live_events":       ("ticketmaster.com",),
+    "fetch_live_events":       ("serpapi.com", "ticketmaster.com"),
     "fetch_local_breweries":   ("openbrewerydb.org",),
 }
 

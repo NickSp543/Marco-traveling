@@ -26,7 +26,8 @@ def get_model(temperature: float = 0, bind_tools: list = None):
                 kwargs.setdefault("parallel_tool_calls", False)
                 return super().bind_tools(tools, **kwargs)
 
-        model = _GroqNoPT(model=model_name, temperature=temperature, max_retries=2)
+        model = _GroqNoPT(model=model_name, temperature=temperature, max_retries=2,
+                          **settings.groq_model_kwargs(model_name))
     else:
         from langchain_google_genai import ChatGoogleGenerativeAI
         model = ChatGoogleGenerativeAI(model=model_name, temperature=temperature)

@@ -239,11 +239,14 @@ def _extract_preference_with_llm(message: str) -> Optional[str]:
     try:
         from langchain_groq import ChatGroq
 
+        from src.config.settings import settings
+
         model = ChatGroq(
-            model="llama-3.1-8b-instant",
+            model=settings.groq_fast_model,
             temperature=0,
-            max_tokens=30,
+            max_tokens=120,  # reasoning tokens count toward the cap
             timeout=5,
+            **settings.groq_model_kwargs(settings.groq_fast_model),
         )
 
         response = model.invoke([

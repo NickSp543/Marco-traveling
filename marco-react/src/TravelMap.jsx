@@ -5,8 +5,26 @@ import 'leaflet.markercluster/dist/MarkerCluster.Default.css';
 import { sanitizeText } from './sanitize';
 
 const NOMINATIM  = 'https://nominatim.openstreetmap.org/search';
-const TILE_LIGHT = 'https://{s}.basemaps.cartocdn.com/rastertiles/light_all/{z}/{x}/{y}{r}.png';
-const TILE_DARK  = 'https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png';
+// Basemap tiles. CARTO now requires an API key, so use Mapbox when a token is
+// configured (VITE_MAPBOX_TOKEN in marco-react/.env), else keyless OpenStreetMap.
+const MAPBOX_TOKEN = import.meta.env.VITE_MAPBOX_TOKEN || '';
+const mapboxTiles = (style) => ({
+  url: `https://api.mapbox.com/styles/v1/mapbox/${style}/tiles/512/{z}/{x}/{y}{r}?access_token=${MAPBOX_TOKEN}`,
+  options: {
+    tileSize: 512, zoomOffset: -1, maxZoom: 19, crossOrigin: true,
+    attribution: '© <a href="https://www.mapbox.com/about/maps/">Mapbox</a> © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>',
+  },
+});
+const OSM_TILES = {
+  url: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+  options: { maxZoom: 19, crossOrigin: true, attribution: '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>' },
+};
+const TILE_LIGHT = MAPBOX_TOKEN ? mapboxTiles('light-v11') : OSM_TILES;
+const TILE_DARK  = MAPBOX_TOKEN ? mapboxTiles('dark-v11')  : OSM_TILES;
+const makeTileLayer = (L, isDark) => {
+  const t = isDark ? TILE_DARK : TILE_LIGHT;
+  return L.tileLayer(t.url, t.options);
+};
 
 const GEO_CACHE_KEY = 'marco_geo_cache_v1';
 // Negative cache in memory only — retried fresh each page load
@@ -388,7 +406,7 @@ export default function TravelMap({
         inertia: true, inertiaDeceleration: 2500,
         worldCopyJump: true, doubleClickZoom: true,
       });
-      tileRef.current = L.tileLayer(isDarkRef.current ? TILE_DARK : TILE_LIGHT, { maxZoom: 19, crossOrigin: true }).addTo(map);
+      tileRef.current = makeTileLayer(L, isDarkRef.current).addTo(map);
       L.control.zoom({ position: 'bottomright' }).addTo(map);
 
       // Route polylines layer (under markers)
@@ -438,7 +456,7 @@ export default function TravelMap({
     const L = leafletRef.current;
     if (!L || !mapRef.current) return;
     if (tileRef.current) mapRef.current.removeLayer(tileRef.current);
-    tileRef.current = L.tileLayer(isDark ? TILE_DARK : TILE_LIGHT, { maxZoom: 19, crossOrigin: true }).addTo(mapRef.current);
+    tileRef.current = makeTileLayer(L, isDark).addTo(mapRef.current);
   }, [isDark]);
 
   // Invalidate size after expand/collapse

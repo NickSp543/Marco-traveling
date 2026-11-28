@@ -142,6 +142,57 @@ graph TD
 
 ---
 
+## 1C. Master Planner — Step-by-Step Flow (`planner.py`)
+
+*The full `_run_master_planner_async` flow, top to bottom. Graph 1B zooms into the "dispatch" boxes (Wave 1 / Wave 2). Line numbers refer to `src/agents/planner.py`. The whole node runs under a 150 s wall-clock timeout (`settings.planner_timeout_seconds`, enforced in `nodes.py`).*
+
+```mermaid
+graph TD
+    classDef stepNode  fill:#F0F4F8,stroke:#4A6B82,stroke-width:2px
+    classDef waveNode  fill:#E3F2FD,stroke:#1E88E5,stroke-width:2px
+    classDef checkNode fill:#FFF9C4,stroke:#F9A825,stroke-width:2px
+    classDef exitNode  fill:#FFCDD2,stroke:#B71C1C,stroke-width:2px
+    classDef doneNode  fill:#E8F5E9,stroke:#4CAF50,stroke-width:2px
+
+    IN(["master_planner (cache miss · HITL resume · critic replan · user edit)"]):::stepNode
+
+    S1["1 · Build TripContext deterministically (regex, no LLM) — line 105<br/>or reuse it on HITL resume / critic replan / user edit"]:::stepNode
+
+    subgraph W1 ["2 · Wave 1 — asyncio.gather — line 245"]
+        ENR["LLM enrichment<br/>fills missing fields · 10 s timeout"]:::waveNode
+        SUB["All sub-agents via WebSupervisor<br/>DB tier + Web tier (see Graph 1B)"]:::waveNode
+    end
+
+    S3["3 · Merge deterministic + enriched context — line 263<br/>deterministic values win; LLM only fills gaps"]:::stepNode
+
+    C4{"4 · Destination supported? — line 266"}:::checkNode
+    X4(["'Not a supported destination' → END"]):::exitNode
+
+    S5["5 · Check required fields — line 286<br/>+ Wave 2: DB agents only, for tasks enrichment unlocked — line 298"]:::waveNode
+
+    C6{"6 · Required info missing? — line 326"}:::checkNode
+    X6(["HITL question to user → END<br/>(reply resumes via resume_hitl_context)"]):::exitNode
+
+    S7["7a · Fill gaps from the web — line 357<br/>7b · Calculate trip cost — line 360"]:::stepNode
+
+    C7{"7c · Cheapest options over budget? — line 382"}:::checkNode
+    X7(["Over-budget message · score 0<br/>(critic skips replan → user decides)"]):::exitNode
+
+    S8["7d · Generate final plan — line 423"]:::doneNode
+    OUT(["→ critic"]):::doneNode
+
+    IN --> S1 --> ENR & SUB
+    ENR & SUB --> S3 --> C4
+    C4 -- "no" --> X4
+    C4 -- "yes" --> S5 --> C6
+    C6 -- "yes" --> X6
+    C6 -- "no" --> S7 --> C7
+    C7 -- "yes" --> X7 --> OUT
+    C7 -- "no" --> S8 --> OUT
+```
+
+---
+
 ## 2A. Async Task Dependency DAG — High-Level Abstract Flow
 
 *Conceptual view of how TripContext inputs flow through the security boundary and parallel agent waves before producing the final dependent calculations. Individual tools and TripContext fields are intentionally omitted at this level of abstraction; see Graph 2B for the full breakdown.*
@@ -180,105 +231,72 @@ graph TD
 
 ## 2B. Async Task Dependency DAG — Detailed DAG (Micro View)
 
-*Full drill-down. Every TripContext field is mapped to the exact tools it unblocks, based on `_TASK_REQUIREMENTS` in `planner_dependencies.py`. Three result keys — `transport_live_research`, `stay_live_research`, and `experience_web_research` — are **not** `PlannerTaskType` enum members; they are free-form strings produced by Tier 2 agents and tracked via `_WEB_AGENT_EXTRA_KEYS`. The `calculate_trip_cost` node (Wave 2) has two explicit `PlannerDependency` edges (`fetch_flights`, `fetch_hotels`) plus a `duration_days` context requirement. `DBSupervisor` sits between the outbound security boundary and the Tier 1 agents — it has no CyberAgent of its own.*
+*Full drill-down of one planner round. Each tool box says which `TripContext` fields it needs (from the agents' `run()` guards and `_TASK_REQUIREMENTS` in `planner_dependencies.py`), so the arrows only show the order of stages. Read it top to bottom: vetted context → Wave 1 (both tiers at once) → inbound checks → Wave 2 → cost → plan. Three keys — `transport_live_research`, `stay_live_research`, `experience_web_research` — are free-form web text, not `PlannerTaskType` members (`_WEB_AGENT_EXTRA_KEYS`).*
 
-> **Colour key:** green = SQLite DB tool (`dbTool`) · red/pink = live web API tool (`webTool`) · indigo dashed = free-form web result key, not a `PlannerTaskType` enum member (`freeWebKey`) · orange = Wave 2 calculation · purple = TripContext input field · red dashed = CyberAgent security boundary · violet = DBSupervisor dispatcher
+> **Colour key:** purple = TripContext input · pink dashed = security boundary (WebSupervisor · CyberAgent) · violet = DBSupervisor · green = SQLite tool · pink = live web API tool · indigo dashed = free-form web text · orange = runs after Wave 1
 
 ```mermaid
 graph TD
-    classDef contextStyle  fill:#EDE7F6,stroke:#7B1FA2,stroke-width:1px
-    classDef securityStyle fill:#FCE4EC,stroke:#E91E63,stroke-width:1px,stroke-dasharray:4
+    classDef contextStyle  fill:#EDE7F6,stroke:#7B1FA2,stroke-width:2px
+    classDef securityStyle fill:#FCE4EC,stroke:#E91E63,stroke-width:2px,stroke-dasharray:4
     classDef dbsStyle      fill:#F3E5F5,stroke:#9C27B0,stroke-width:2px
     classDef dbTool        fill:#E8F5E9,stroke:#4CAF50,stroke-width:2px
     classDef webTool       fill:#FCE4EC,stroke:#E91E63,stroke-width:2px
     classDef freeWebKey    fill:#E8EAF6,stroke:#3F51B5,stroke-width:2px,stroke-dasharray:3
     classDef calcTask      fill:#FFF3E0,stroke:#FFB74D,stroke-width:2px
 
-    subgraph TC ["TripContext Inputs"]
-        OA[origin_airport]:::contextStyle
-        OC[origin_country]:::contextStyle
-        DC[destination_city]:::contextStyle
-        DCO[destination_country]:::contextStyle
-        DD[duration_days]:::contextStyle
-        TB[total_budget]:::contextStyle
-        TM[travel_month]:::contextStyle
-    end
+    TC["<b>TripContext</b><br/>origin_airport · origin_country<br/>destination_city · destination_country<br/>duration_days · travel_month · num_travelers · total_budget"]:::contextStyle
 
-    subgraph SEC ["WebSupervisor · CyberAgent Security Boundary"]
-        C_OUT["Sanitize Outbound\nStep 1 · Lakera Guard v2 async injection check\nStep 2 · regex strip — always runs"]:::securityStyle
-        DBS_STEP["DBSupervisor\nnested asyncio.gather · no CyberAgent\nreceives vetted TripContext from Step 2"]:::dbsStyle
-        C_IN["Inspect Inbound\nStep 4 · Google Safe Browsing URL scan\nStep 5 · Presidio PII redaction LOCAL asyncio.to_thread\nStep 6 · regex malicious-content scan — always runs"]:::securityStyle
-    end
+    OUT["<b>Outbound check</b> — WebSupervisor<br/>Step 1 · injection check per field (Lakera or regex)<br/>Step 2 · regex sanitize · flagged field → block all"]:::securityStyle
 
-    subgraph W1_DB ["Wave 1 · Tier 1 DB Agents  (via DBSupervisor · asyncio.gather)"]
-        subgraph TA ["TransportAgent  agent_name=transport_agent"]
-            FF[fetch_flights\ndb_tools.fetch_flights]:::dbTool
-            CV[check_visa\ndb_tools.get_visa_requirement]:::dbTool
+    subgraph WAVE1 ["Wave 1 · asyncio.gather — both tiers start together"]
+        direction LR
+        subgraph DBTIER ["Tier 1 · DBSupervisor"]
+            direction TB
+            subgraph TA ["TransportAgent"]
+                FF["<b>fetch_flights</b><br/>SerpAPI Google Flights → DB fallback<br/>needs: origin_airport, destination_city"]:::webTool
+                CV["<b>check_visa</b> · SQLite<br/>needs: origin_country, destination_country"]:::dbTool
+            end
+            subgraph SA ["StayAgent"]
+                FH["<b>fetch_hotels</b> · SQLite<br/>needs: destination_city"]:::dbTool
+            end
+            subgraph EA ["ExperienceAgent"]
+                FA["<b>fetch_activities · fetch_restaurants · events_finder</b><br/>SerpAPI → disk cache → DB fallback<br/>needs: destination_city"]:::webTool
+                FW["<b>fetch_weather</b> · SQLite<br/>needs: destination_city + travel_month"]:::dbTool
+                LT["<b>local_transport_guide · airport_transfer_info</b><br/>SQLite · needs: destination_city"]:::dbTool
+            end
         end
-        subgraph SA ["StayAgent  agent_name=stay_agent"]
-            FH[fetch_hotels\ndb_tools.fetch_hotels]:::dbTool
-        end
-        subgraph EA ["ExperienceAgent  agent_name=experience_agent  (live→DB hybrid)"]
-            FLA["fetch_live_attractions_sync\nSerpAPI top-sights  →  disk cache"]:::webTool
-            FLR_S["fetch_live_restaurants_sync\nSerpAPI Google Maps  →  disk cache"]:::webTool
-            FLE_S["fetch_live_events_sync\nSerpAPI Google Events  →  disk cache"]:::webTool
-            FA["_activities_live_or_db\nfetch_activities (DB fallback)"]:::dbTool
-            FR["_restaurants_live_or_db\nfetch_restaurants (DB fallback)"]:::dbTool
-            EV["_events_live_or_db\nevents_finder (DB fallback)"]:::dbTool
-            FW[fetch_weather]:::dbTool
-            LT[local_transport_guide]:::dbTool
-            AT[airport_transfer_info]:::dbTool
-            FLA --> FA
-            FLR_S --> FR
-            FLE_S --> EV
-        end
-    end
-
-    subgraph W1_WEB ["Wave 1 · Tier 2 Hierarchical Web Agents  (via _dispatch_web_agents · asyncio.gather)"]
-        subgraph TWA ["TransportWebAgent  agent_name=transport_web_agent  direct async"]
-            GL[geocode_location\nOpenCage API]:::webTool
-            TLR["transport_live_research\ntavily_transport_search\nfree-form key"]:::freeWebKey
-        end
-        subgraph SWA ["StayWebAgent  agent_name=stay_web_agent  direct async"]
-            SLR["stay_live_research\ntavily_reviews_search\nfree-form key"]:::freeWebKey
-        end
-        subgraph EWA ["ExperienceWebAgent  agent_name=experience_web_agent  direct async"]
-            LE[fetch_live_events\nTicketmaster API]:::webTool
-            FB[fetch_breweries\nOpen Brewery DB]:::webTool
-            EWR["experience_web_research\nfree-form key"]:::freeWebKey
-        end
-        subgraph MWA ["ManagerWebAgent  agent_name=manager_web_agent  direct async"]
-            LC[live_currency_conversion\nExchangeRate-API]:::webTool
-            CM[fetch_country_metadata\nRestCountries API]:::webTool
-            WT[web_research_tavily\nTavily general research]:::webTool
+        subgraph WEBTIER ["Tier 2 · web agents — all need destination_city · 22 s cap each"]
+            direction TB
+            subgraph TWA ["TransportWebAgent"]
+                GL["<b>geocode_location</b> · OpenCage"]:::webTool
+                TLR["<b>transport_live_research</b> · Tavily"]:::freeWebKey
+            end
+            subgraph SWA ["StayWebAgent"]
+                SLR["<b>stay_live_research</b> · Tavily"]:::freeWebKey
+            end
+            subgraph EWA ["ExperienceWebAgent"]
+                LE["<b>fetch_live_events</b><br/>SerpAPI Events → Ticketmaster → static"]:::webTool
+                FB["<b>fetch_breweries</b> · Open Brewery DB"]:::webTool
+                EWR["<b>experience_web_research</b> · Tavily"]:::freeWebKey
+            end
+            subgraph MWA ["ManagerWebAgent"]
+                LC["<b>live_currency_conversion</b> · ExchangeRate-API"]:::webTool
+                CM["<b>fetch_country_metadata</b> · RestCountries"]:::webTool
+                WT["<b>web_research_tavily</b> · Tavily"]:::webTool
+            end
         end
     end
 
-    subgraph W2 ["Wave 2 · Dependent Calculations  (after flights + hotels complete)"]
-        CTC[calculate_trip_cost\ncalc_tools]:::calcTask
-    end
+    IN["<b>Inbound check</b> — WebSupervisor<br/>Step 4 · Safe Browsing URLs · Step 5 · Presidio PII (local)<br/>Step 6 · injection scan → quarantine whole result<br/>Step 6a · re-scan joined text (split payloads)"]:::securityStyle
 
-    TC --> C_OUT
+    W2["<b>Wave 2</b> · DB tier only (skip_web_tier=True)<br/>re-runs only tasks that enrichment unlocked<br/>e.g. fetch_weather once travel_month is known"]:::calcTask
 
-    C_OUT --> DBS_STEP
-    DBS_STEP --> W1_DB
-    C_OUT --> W1_WEB
+    COST["<b>calculate_trip_cost</b> · calc_tools<br/>needs: fetch_flights + fetch_hotels results + duration_days<br/>(num_travelers optional, budget not needed)"]:::calcTask
 
-    OA & DC --> FF
-    OC & DCO --> CV
-    DC --> FH
-    DC --> FA & FR & LT & AT
-    DC & TM --> FW & EV
+    PLAN["<b>generate_final_plan</b> → critic"]:::calcTask
 
-    DC --> GL & TLR & SLR & FB & EWR & CM & WT
-    DC --> LE
-    DC & TB & OC --> LC
-
-    W1_DB  --> C_IN
-    W1_WEB --> C_IN
-
-    C_IN --> W2
-    FF & FH & DD & TB --> CTC
+    TC --> OUT --> WAVE1 --> IN --> W2 --> COST --> PLAN
 ```
 
 ---

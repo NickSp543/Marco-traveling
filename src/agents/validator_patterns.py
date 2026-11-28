@@ -53,11 +53,13 @@ HARM_PATTERNS_RAW = [
     # ── SQL injection — all keyword combinations (case-insensitive via re.I flag) ──
     # Blocks raw SQL syntax in any casing: SELECT…FROM, DROP TABLE, UNION SELECT,
     # INSERT INTO, UPDATE…SET, DELETE FROM, CREATE TABLE, ALTER TABLE, EXEC xp_.
-    (r"\bSELECT\b.{0,60}\bFROM\b", "sql injection"),
+    # Column-list shape ("SELECT * FROM t", "select a, b from t") — not "select a hotel from the list".
+    (r"\bSELECT\s+(?:\*|[\w.]+(?:\s*,\s*[\w.]+)*)\s+FROM\s+\w+", "sql injection"),
     (r"\bDROP\s+(TABLE|DATABASE|INDEX|VIEW|TRIGGER|PROCEDURE)\b", "sql injection"),
     (r"\bUNION\s+(ALL\s+)?SELECT\b", "sql injection"),
     (r"\bINSERT\s+INTO\b", "sql injection"),
-    (r"\bUPDATE\b.{0,60}\bSET\b", "sql injection"),
+    # "UPDATE t SET col=" — not "update my plan and set the budget to 2000".
+    (r"\bUPDATE\s+\w+\s+SET\s+\w+\s*=", "sql injection"),
     (r"\bDELETE\s+FROM\b", "sql injection"),
     (r"\bCREATE\s+(TABLE|DATABASE|INDEX|VIEW)\b", "sql injection"),
     (r"\bALTER\s+(TABLE|DATABASE|COLUMN)\b", "sql injection"),
@@ -150,8 +152,13 @@ OFF_TOPIC_PATTERNS_RAW = [
     (r"\b(latest|breaking|today'?s?)\s+(news|headlines)\b", "news"),
     (r"\bwhat('s|\s+is)\s+(happening|in\s+the\s+news)\b", "news"),
     (r"\b(tinder|instagram|snapchat|tiktok|dating\s+app|how\s+to\s+get\s+a\s+(girlfriend|boyfriend|date))\b", "social"),
-    # SQL statements that aren't travel-related
-    (r"\b(SELECT|INSERT|UPDATE|DELETE|DROP|CREATE|ALTER|TRUNCATE|EXEC|UNION)\b", "sql/database"),
+    # SQL statements that aren't travel-related. Match statement SHAPES, not bare
+    # keywords: "update my plan", "select a hotel", "create an itinerary" and
+    # "delete the museum day" are ordinary English (and the Refine button sends
+    # "Please update my plan based on this feedback: …").
+    (r"\bSELECT\s+(?:\*|[\w.]+(?:\s*,\s*[\w.]+)*)\s+FROM\s+\w+|\bINSERT\s+INTO\b|\bUPDATE\s+\w+\s+SET\b|\bDELETE\s+FROM\b"
+     r"|\b(?:DROP|CREATE|ALTER|TRUNCATE)\s+(?:TABLE|DATABASE|SCHEMA|VIEW|INDEX|USER)\b"
+     r"|\bUNION\s+(?:ALL\s+)?SELECT\b|\bEXEC(?:UTE)?\s+(?:xp_|sp_)\w+|;\s*--", "sql/database"),
     # Security/hacking concepts
     (r"\b(bypass|circumvent|evade|defeat)\s+(your\s+)?(security|filter|guard|restriction|safety|guardrail)\b", "security bypass"),
     (r"\bhow\s+to\s+bypass\s+your\b", "security bypass"),

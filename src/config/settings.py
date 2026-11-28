@@ -39,6 +39,14 @@ class Settings(BaseSettings):
     # ── LLM provider ─────────────────────────────────────────────────────────
     llm_provider: str = "gemini"
     llm_model: Optional[str] = None
+    # Small, fast Groq model for the validator / preference / extraction calls.
+    # (llama-3.1-8b-instant was retired by Groq.)
+    groq_fast_model: str = "openai/gpt-oss-20b"
+
+    def groq_model_kwargs(self, model_name: str) -> dict:
+        """Extra ChatGroq kwargs: gpt-oss models are reasoning models — keep
+        reasoning short so latency and token caps stay close to the old 8B model."""
+        return {"reasoning_effort": "low"} if "gpt-oss" in model_name else {}
 
     groq_api_key: Optional[str] = None
     google_api_key: Optional[str] = None
@@ -187,7 +195,7 @@ class Settings(BaseSettings):
         if self.llm_model:
             return self.llm_model
         defaults = {
-            "groq": "llama-3.1-8b-instant",
+            "groq": self.groq_fast_model,
             "gemini": "gemini-2.5-flash",
         }
         return defaults.get(self.llm_provider.lower(), "gemini-2.5-flash")

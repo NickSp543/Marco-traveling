@@ -1162,6 +1162,29 @@ const _PASSPORT_ALIAS_MAP = {
   french: 'French', german: 'German', germany: 'German',
 };
 
+// A question ("hi, what's the weather in Tel Aviv?", "is Paris safe at night") rather
+// than a planning request — answered by the chat (researcher), not by advancing the
+// wizard just because it names a city.
+function looksLikeQuestion(text) {
+  const raw = (text || '').trim();
+  if (!raw) return false;
+  const s = raw.toLowerCase().replace(/^(hi|hello|hey|hiya|shalom)\b[\s,!.]*/, '');
+  if (/\b(plan|planning|trip|itinerary|vacation|holiday|book|travel(l?ing)? to|fly(ing)? to|go(ing)? to|visit)\b/.test(s)) return false;
+  return /\?\s*$/.test(raw)
+    || /^(what|what's|whats|how|how's|when|where|which|who|why|is|are|can|could|do|does|should|will|would)\b/.test(s);
+}
+
+// Maps a destination string (from the regex extractor or the LLM, e.g. "Paris, France")
+// to a supported canonical city name, or null when it is not a supported city.
+function canonicalDestination(value) {
+  if (!value) return null;
+  const lower = String(value).toLowerCase();
+  for (const [alias, city] of Object.entries(_DEST_ALIAS_MAP)) {
+    if (new RegExp(`\\b${alias.replace(/ /g, '\\s+')}\\b`).test(lower)) return city;
+  }
+  return null;
+}
+
 /**
  * Extracts trip fields from free text so the onboarding wizard can pre-fill
  * answers and skip questions the user already answered inline.
@@ -1260,7 +1283,54 @@ function extractTripInfo(text, knownDestination = null) {
     else if (tm[3]) info.travelers = `Family (${tm[3]})`;
   }
 
+  // No-limit budget: "unlimited money", "money is no object", "any budget"
+  if (!info.budget && FLEXIBLE_BUDGET_RE.test(text)) info.budget = 'Flexible';
+
+  // Start date: "starting tomorrow", "today", "in 3 days", "next week", "from Dec 3".
+  // With a known length this fills the dates step (start → start + N nights).
+  const startMs = extractStartDate(text);
+  if (startMs && info.duration) {
+    const dm2 = info.duration.match(/(\d+)\s*(week|day)/);
+    const nights = dm2 ? Number(dm2[1]) * (dm2[2] === 'week' ? 7 : 1) : 0;
+    if (nights > 0 && nights <= MAX_NIGHTS) {
+      const endMs = startMs + nights * 86400000;
+      info.dates = fmtDateRange(startMs, endMs);
+      info.startMs = startMs;
+      info.endMs = endMs;
+    }
+  }
+
   return info;
+}
+
+const FLEXIBLE_BUDGET_RE = /\b(?:unlimited|unlimted|infinite|endless)\s+(?:budget|money|funds|cash|spending)\b|\b(?:any|flexible|open|no)\s+budget\s*(?:limit|cap)?\b|\bmoney\s+(?:is\s+)?no\s+(?:object|issue|problem)\b|\bbudget\s+(?:is\s+)?(?:flexible|unlimited|open)\b|\bno\s+(?:spending\s+)?limit\b|\bflexible\b(?=.{0,15}\bbudget\b)|\bdon'?t\s+care\s+about\s+(?:the\s+)?(?:price|cost|money)\b/i;
+
+function normalizeBudget(value) {
+  if (typeof value !== 'string') return value;
+  return /^\s*(flexible|unlimited|no\s+limit|any|open|none)\b/i.test(value) || FLEXIBLE_BUDGET_RE.test(value)
+    ? 'Flexible' : value;
+}
+
+// Relative or named start date → midnight timestamp (never in the past), or null.
+function extractStartDate(text) {
+  const lower = (text || '').toLowerCase();
+  const day = 86400000;
+  const today = todayMidnight();
+  if (/\b(?:day\s+after\s+tomorrow)\b/.test(lower)) return today + 2 * day;
+  if (/\b(?:tomorrow|tommorow|tomorow|tommorrow)\b/.test(lower)) return today + day;
+  if (/\b(?:starting|from|leaving|departing)\s+today\b|\btoday\b/.test(lower)) return today;
+  const inN = lower.match(/\bin\s+(\d{1,2})\s+days?\b/);
+  if (inN) return today + Number(inN[1]) * day;
+  if (/\bnext\s+week\b/.test(lower)) return today + 7 * day;
+  const named = lower.match(/\b(?:starting|from|on|leaving|departing|start)\s+(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+(\d{1,2})\b/);
+  if (named) {
+    const m = MONTH_NAMES.findIndex(n => n.toLowerCase() === named[1]);
+    const d = new Date(today);
+    d.setMonth(m, Number(named[2]));
+    if (d.getTime() < today) d.setFullYear(d.getFullYear() + 1);
+    return d.getMonth() === m ? d.getTime() : null;
+  }
+  return null;
 }
 
 const ONBOARDING_STEPS = [
@@ -2146,7 +2216,8 @@ export default function App() {
     const depIsDest = depCity && depCity.city.toLowerCase() === dest.toLowerCase();
     const travelerCount = parseTravelerCount((safeData.travelers || '').trim());
     const prefs = (safeData.preferences || '').includes('Skip') ? '' : (safeData.preferences || '').trim();
-    const budget = (safeData.budget || '').replace('Flexible', '').trim();
+    const budgetFlexible = /^\s*flexible\s*$/i.test(safeData.budget || '');
+    const budget = budgetFlexible ? '' : (safeData.budget || '').trim();
     const passport = (safeData.passport || '').trim();
     const parts = [`Plan a trip to ${dest}`];
 
@@ -2163,6 +2234,8 @@ export default function App() {
     if (passport) parts.push(`travelling on a ${passport} passport`);
     if (travelerCount) parts.push(`for ${travelerCount} travelers`);
     if (budget) parts.push(`with a budget of ${budget}`);
+    // Tell the backend explicitly — otherwise it asks for a budget again.
+    else if (budgetFlexible) parts.push('with a flexible budget');
     if (prefs) parts.push(`Preferences: ${prefs}`);
     executeChat(parts.join(', ') + '.');
   };
@@ -2265,11 +2338,36 @@ export default function App() {
       // Await LLM extraction (likely already done since validation ran in parallel).
       // Merge: LLM fields win; regex fills any gaps the LLM missed.
       const llmFields = await llmExtractionPromise;
-      const mergeWithLLM = (regexResult) => ({ ...regexResult, ...llmFields });
+      // The LLM may phrase a no-limit budget as "unlimited" — normalize to the
+      // 'Flexible' chip value so the query says "with a flexible budget".
+      const mergeWithLLM = (regexResult) => {
+        const merged = { ...regexResult, ...llmFields };
+        if (merged.budget) merged.budget = normalizeBudget(merged.budget);
+        return merged;
+      };
 
       // ── Destination step: smart extraction ─────────────────────────────────────
       if (step.key === 'destination') {
+        // A question ("what's the weather in Tel Aviv?") goes to the chat, which
+        // answers it — don't treat the city it mentions as a trip destination.
+        if (looksLikeQuestion(answer)) {
+          setObMessages(prev => [...prev, { role: 'user', content: answer }]);
+          setObStep(ONBOARDING_STEPS.length);
+          executeChat(answer.trim());
+          return;
+        }
+
         const extracted = mergeWithLLM(extractTripInfo(answer));
+        // The LLM may return any city ("Rome", "Paris, France") — keep only supported ones.
+        if (extracted.destination) {
+          const canon = canonicalDestination(extracted.destination);
+          if (canon) {
+            extracted.destination = canon;
+          } else {
+            if (!extracted._unsupported) extracted._unsupported = String(extracted.destination).slice(0, 40);
+            extracted.destination = null;
+          }
+        }
 
         if (extracted._unsupported) {
           const q = typeof step.question === 'function' ? step.question(obData) : step.question;
@@ -2282,8 +2380,9 @@ export default function App() {
         }
 
         if (!extracted.destination) {
-          // No recognized supported city — fall back: send verbatim if it reads like
-          // a complete query, otherwise accept the raw text as the destination value.
+          // No recognized supported city — send verbatim if it reads like a complete
+          // query; otherwise re-ask. Never accept raw text (e.g. "hello") as the
+          // destination: it would only fail at the validator after the whole wizard.
           if (looksLikeFullQuery(answer)) {
             const cityMatch = answer.match(/\b(Paris|London|Tokyo|New York|Berlin|Tel Aviv)\b/i);
             setObMessages(prev => [...prev,
@@ -2301,7 +2400,16 @@ export default function App() {
             executeChat(answer.trim());
             return;
           }
-          extracted.destination = answer.trim();
+          const q = typeof step.question === 'function' ? step.question(obData) : step.question;
+          const isGreeting = /^\s*(hi|hello|hey|hiya|shalom|good\s+(morning|afternoon|evening))\b/i.test(answer);
+          const reply = (isGreeting ? "Hi! Let's plan your trip. " : "I couldn't find a destination city in that. ")
+            + 'I can plan trips to Paris, London, Tokyo, New York, Berlin or Tel Aviv.';
+          setObMessages(prev => [...prev,
+            { role: 'user', content: answer },
+            { role: 'assistant', content: reply },
+            { role: 'assistant', content: q, chips: resolveChips(step, obData) },
+          ]);
+          return;
         }
 
         // Merge extracted fields into obData and sanitize everything.
@@ -2318,7 +2426,7 @@ export default function App() {
 
         // Brief summary of extra fields found (shown before the next question).
         const extraFields = Object.entries(extracted)
-          .filter(([k]) => k !== 'destination' && !k.startsWith('_'))
+          .filter(([k]) => k !== 'destination' && k !== 'startMs' && k !== 'endMs' && !k.startsWith('_'))
           .map(([, v]) => v);
 
         // Find first wizard step that still needs an answer.
@@ -2335,7 +2443,7 @@ export default function App() {
           const nextStep = ONBOARDING_STEPS[nextStepIdx];
           const q = typeof nextStep.question === 'function' ? nextStep.question(enrichedData) : nextStep.question;
           const ack = extraFields.length > 0
-            ? `**${enrichedData.destination}** · ${extraFields.join(' · ')} — noted!`
+            ? `${enrichedData.destination} · ${extraFields.join(' · ')} — noted!`
             : null;
           const msgs = [userMsg];
           if (ack) msgs.push({ role: 'assistant', content: ack });
@@ -3239,7 +3347,10 @@ export default function App() {
                 {(() => {
                   const coords = agentState?.web_enrichment?.coordinates || agentState?.final_plan?.web_enrichment?.coordinates;
                   const dest = agentState?.trip_context?.destination_city || agentState?.trip_context?.destination_country || '';
-                  if (planBlocked || hasPlan || hitlPending || (!coords && !dest) || (!hasStartedChat && messages.length === 0)) return null;
+                  // Also hide while Marco is still asking for trip details ("How many
+                  // days?"): that turn ends normally (no graph interrupt), so
+                  // hitlPending is false — but there is no plan to map yet.
+                  if (planBlocked || hasPlan || hitlPending || agentState?.awaiting_user_clarification || (!coords && !dest) || (!hasStartedChat && messages.length === 0)) return null;
                   const hotels = agentState?.final_plan?.hotels || [];
                   const acts = agentState?.final_plan?.activities || [];
                   const googleUrl = coords

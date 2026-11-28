@@ -114,13 +114,24 @@ class ManagerWebAgent(BaseSubAgent):
         currency_raw: Optional[str] = raw.pop(PlannerTaskType.LIVE_CURRENCY_CONVERSION.value, None)
         passport_raw: Optional[str] = raw.pop(_PASSPORT_KEY, None)
         if currency_raw:
-            raw[PlannerTaskType.LIVE_CURRENCY_CONVERSION.value] = _enrich_currency(
+            enriched = _enrich_currency(
                 currency_raw   = currency_raw,
                 passport_raw   = passport_raw,
                 dest_currency  = dest_currency,
                 origin_currency = origin_currency,
                 budget         = budget,
             )
+            if context.total_budget is None:
+                # 1000 USD above is only a placeholder to fetch exchange rates —
+                # flag it so the plan never presents it as the user's budget.
+                try:
+                    data = json.loads(enriched)
+                    if isinstance(data, dict):
+                        data["budget_is_placeholder"] = True
+                        enriched = json.dumps(data)
+                except (json.JSONDecodeError, TypeError):
+                    pass
+            raw[PlannerTaskType.LIVE_CURRENCY_CONVERSION.value] = enriched
 
         result.raw_results.update(raw)
         logger.info(

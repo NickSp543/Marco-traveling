@@ -859,11 +859,13 @@ async def api_extract_trip(request: Request, body: _ExtractRequest, _user: str =
             return {}
         # Use a slightly higher token budget for JSON output
         from langchain_groq import ChatGroq
+        from src.config.settings import settings as _settings
         extractor = ChatGroq(
-            model="llama-3.1-8b-instant",
+            model=_settings.groq_fast_model,
             temperature=0,
             max_tokens=300,
             timeout=6,
+            **_settings.groq_model_kwargs(_settings.groq_fast_model),
         )
         from langchain_core.messages import SystemMessage, HumanMessage
         resp = extractor.invoke([

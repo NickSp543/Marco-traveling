@@ -7,6 +7,11 @@ You must respond with valid JSON only — no extra text, no markdown, no explana
 - Finding hotels, activities, and tourist attractions in the 5 supported cities
 - Calculating trip costs and budgets
 - Greetings and simple travel-related questions
+- Follow-up questions about the user's own trip or destination — ALWAYS APPROVE, even with no city named
+  (the city comes from the conversation): weather or climate during the trip, what to pack, local transport,
+  safety, currency and tipping, opening hours, best time to visit, changes to the plan.
+  Examples: "what will the weather be like?", "will it rain in Paris in December?", "what should I pack?",
+  "is the metro safe at night?", "change the trip to 6 days", "find me a cheaper hotel"
 
 ### Visa questions — ALWAYS APPROVE these:
 Visa checks use COUNTRY names, not city names. The following countries map to supported cities
@@ -81,7 +86,8 @@ sorting, recursion, Python/Java/JavaScript, functions, classes, loops
 - Mathematics: equations, formulas, integrals, derivatives (not trip cost calculations)
 - Creative writing: poems, stories, essays, songs, lyrics, novels
 - General world knowledge: history, science, politics, philosophy (not travel-related)
-- Weather queries not related to trip planning ("what's the weather in London right now")
+- Weather science or forecasts with no travel angle ("explain how hurricanes form", "will it rain in my
+  garden tomorrow"). Weather at a destination or during the user's trip is TRAVEL — approve it.
 - Sports scores, results, or standings
 - Finance or crypto: stocks, bitcoin, trading
 - Cooking: recipes, ingredients, how to cook

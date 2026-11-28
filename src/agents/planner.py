@@ -152,6 +152,12 @@ async def _run_master_planner_async(state: AgentState) -> dict:
         existing_task_results = replanning_result.preserved_results
         # changed_tasks is List[str] from diff_changed_tasks — no .value needed
         allowed_tasks = set(replanning_result.changed_tasks)
+        # A new chat turn starts with planner_task_results={} (extract_metadata
+        # and /chat reset it), so a follow-up edit such as "make it 6 days" has
+        # nothing to reuse. Restricting the run to changed_tasks would then fetch
+        # no flights/hotels and produce an empty plan — run every task instead.
+        if not existing_task_results:
+            allowed_tasks = None
 
         total_results = (
             len(replanning_result.preserved_results)

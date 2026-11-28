@@ -447,8 +447,11 @@ def critique_plan(state: Dict[str, Any]) -> CritiqueResult:
     score = max(0, min(10, score))
 
     # ── 7. Passed / reason ────────────────────────────────────────────────────
-    # Hard fail only on budget. Missing sections reduce score but don't block.
-    passed = budget_passed
+    # Hard fail on budget, and on a plan with neither flights nor a hotel (every
+    # core fetch came back empty — not a usable trip plan, so replan rather than
+    # present it as ready). Other missing sections reduce the score but don't block.
+    core_passed = completeness["has_flights"] or completeness["has_hotels"]
+    passed = budget_passed and core_passed
 
     if passed and not issues:
         reason = (
@@ -461,6 +464,8 @@ def critique_plan(state: Dict[str, Any]) -> CritiqueResult:
             f"Budget exceeded by ${bd.overage:.0f} — "
             f"plan costs ${bd.total_estimated:.0f}, budget is ${bd.budget:.0f}"
         )
+    elif not core_passed:
+        reason = "Plan has no flights and no hotel — core trip data is missing."
     else:
         reason = f"Plan passed budget check but has {len(missing_sections)} incomplete section(s)."
 

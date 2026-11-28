@@ -52,6 +52,15 @@ class TripContext(BaseModel):
         description="Total trip budget in the user's stated currency.",
     )
 
+    budget_flexible: Optional[bool] = Field(
+        default=None,
+        description=(
+            "True when the user explicitly chose not to set a budget "
+            "('flexible budget'). Satisfies the total_budget requirement. "
+            "None (not False) when unstated, so context merges never clear it."
+        ),
+    )
+
     currency: Optional[str] = Field(
         default=None,
         description="ISO-4217 budget currency code, e.g. USD, EUR, GBP. Defaults to USD when unspecified.",

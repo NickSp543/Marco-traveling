@@ -217,13 +217,44 @@ async def calculate_cost_if_possible(
     )
 
 
+def is_luxury_hotel_preference(hotel_preference: Optional[str]) -> bool:
+    pref = (hotel_preference or "").lower()
+    return "5-star" in pref or "five star" in pref or "luxury" in pref
+
+
+def _num(value) -> Optional[float]:
+    try:
+        return float(value) if value not in (None, "") else None
+    except (TypeError, ValueError):
+        return None
+
+
+def order_hotels_by_preference(hotels: list, hotel_preference: Optional[str]) -> list:
+    """
+    Returns FETCH_HOTELS dicts ordered best-first for the traveller's preference.
+
+    Luxury / 5-star → most stars first (pricier first among equal stars), so a
+    "more luxurious hotel" edit actually changes the chosen hotel. Anything else
+    (including no preference) → cheapest first, the historical default. Hotels
+    without a price go last. The first entry is the plan's chosen hotel — used
+    for the cost, the itinerary check-in and the UI's default selection.
+    """
+    items = [h for h in (hotels or []) if isinstance(h, dict)]
+    priced = [h for h in items if _num(h.get("price_per_night")) is not None]
+    unpriced = [h for h in items if _num(h.get("price_per_night")) is None]
+
+    if is_luxury_hotel_preference(hotel_preference) and any(_num(h.get("stars")) is not None for h in priced):
+        priced.sort(key=lambda h: (-(_num(h.get("stars")) or 0), -_num(h.get("price_per_night"))))
+    else:
+        priced.sort(key=lambda h: _num(h.get("price_per_night")))
+    return priced + unpriced
+
+
 def _select_hotel_price(raw_json: str, hotel_preference: Optional[str]) -> Optional[float]:
     """
-    Picks a price_per_night from FETCH_HOTELS results, honoring hotel_preference.
-
-    "5-star"/"luxury" preferences pick the highest-star hotel available;
-    everything else (including no preference) keeps the previous default
-    of the cheapest hotel.
+    Picks a price_per_night from FETCH_HOTELS results, honoring hotel_preference
+    (see order_hotels_by_preference): the highest-star hotel for luxury/5-star,
+    otherwise the cheapest.
     """
     import json as _j
 
@@ -237,31 +268,7 @@ def _select_hotel_price(raw_json: str, hotel_preference: Optional[str]) -> Optio
     if not isinstance(data, list):
         return None
 
-    hotels = []
-    for item in data:
-        if not isinstance(item, dict):
-            continue
-        price = item.get("price_per_night")
-        if price is None:
-            continue
-        try:
-            price = float(price)
-        except (TypeError, ValueError):
-            continue
-        try:
-            stars = float(item["stars"]) if item.get("stars") not in (None, "") else None
-        except (TypeError, ValueError):
-            stars = None
-        hotels.append((price, stars))
-
-    if not hotels:
+    ordered = order_hotels_by_preference(data, hotel_preference)
+    if not ordered:
         return None
-
-    pref = (hotel_preference or "").lower()
-    if "5-star" in pref or "five star" in pref or "luxury" in pref:
-        starred = [(price, stars) for price, stars in hotels if stars is not None]
-        if starred:
-            max_stars = max(stars for _, stars in starred)
-            return max(price for price, stars in starred if stars == max_stars)
-
-    return min(price for price, _ in hotels)
+    return _num(ordered[0].get("price_per_night"))

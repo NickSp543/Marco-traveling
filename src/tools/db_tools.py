@@ -200,20 +200,64 @@ def fetch_weather(city: str, month: str) -> str:
         FROM weather
         WHERE LOWER(city) = ? AND LOWER(month) = ?
     """
-    results = _run_query(query, (city.strip().lower(), month.strip().lower()))
+    city_key = city.strip().lower()
+    month_key = _normalize_month(month)
+    results = _run_query(query, (city_key, month_key))
     if isinstance(results, str):
         return results
+
+    # The table stores one representative month per season (december / march /
+    # june / september). Fall back to the nearest stored month so "november" or
+    # "11" still gets an answer, and say it is an approximation.
+    seasonal_from = None
+    if not results:
+        season_month = _SEASON_MONTH.get(month_key)
+        if season_month and season_month != month_key:
+            results = _run_query(query, (city_key, season_month))
+            if isinstance(results, str):
+                return results
+            seasonal_from = season_month
     if not results:
         return f"No weather data found for {city} in {month}."
+
     row = results[0]
-    return json.dumps({
+    payload = {
         "city": city,
         "month": month,
         "avg_temp_c": row["avg_temp_c"],
         "avg_temp_f": round(row["avg_temp_c"] * 9 / 5 + 32),
         "description": row["description"],
         "rainfall": row["rainfall"],
-    }, indent=2)
+    }
+    if seasonal_from:
+        payload["note"] = (
+            f"Approximate: no data for {month_key.title()}, "
+            f"showing the nearest month on record ({seasonal_from.title()})."
+        )
+    return json.dumps(payload, indent=2)
+
+
+_MONTHS = ["january", "february", "march", "april", "may", "june", "july",
+           "august", "september", "october", "november", "december"]
+# Each month → the NEAREST month stored in the weather table (dec/mar/jun/sep),
+# e.g. november → december (1 month away), not september (2 months away).
+_SEASON_MONTH = {
+    "december": "december", "january": "december", "february": "march",
+    "march": "march", "april": "march", "may": "june",
+    "june": "june", "july": "june", "august": "september",
+    "september": "september", "october": "september", "november": "december",
+}
+
+
+def _normalize_month(month: str) -> str:
+    """'November', 'nov', '11' → 'november'; anything else is returned lower-cased."""
+    m = (month or "").strip().lower()
+    if m.isdigit() and 1 <= int(m) <= 12:
+        return _MONTHS[int(m) - 1]
+    for name in _MONTHS:
+        if len(m) >= 3 and name.startswith(m):
+            return name
+    return m
 
 
 @tool
